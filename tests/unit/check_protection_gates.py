@@ -26,9 +26,25 @@ def function(text, name):
     raise AssertionError("Unclosed function: " + name)
 
 
+def default_source(text):
+    # Project sources use flat, explicit experiment guards.
+    # Reject unfamiliar directives instead of silently dropping source.
+    parts = re.split(r"^\s*#ifdef (?:M2_P1_DYNAMIC|M4_EXTERNAL_OC_BASELINE)[ \t]*$\n", text, flags=re.M)
+    result = parts[0]
+    for part in parts[1:]:
+        branch, end, tail = part.partition("#endif")
+        assert end and not re.search(r"^\s*#\s*(if|elif)", branch, re.M)
+        branches = re.split(r"^\s*#else[ \t]*$\n", branch, flags=re.M)
+        assert len(branches) <= 2
+        if len(branches) == 2:
+            result += branches[1]
+        result += tail
+    return result
+
+
 def check(root):
     platform = root / 'firmware/platform/lks32mc071/lks_protection.c'
-    source = without_comments(platform.read_text(encoding='utf-8'))
+    source = default_source(without_comments(platform.read_text(encoding='utf-8')))
     read = function(source, 'LksProtection_Read')
     for field in ('config_valid', 'raw_valid', 'hardware_qualified'):
         assignments = re.findall(r's->' + field + r'\s*=\s*([^;]+);', read)
@@ -62,9 +78,10 @@ def check(root):
     struct_init = function(sdk_source, 'MCPWM_StructInit')
     assert re.search(r'memset\(MCPWM_InitStruct,\s*0,', struct_init)
     # Initial diagnostic bench cannot silently claim an injection test PASS.
-    bench = without_comments(
+    bench = default_source(without_comments(
         (root / 'firmware/tests/bench_cmp_fail/bench_cmp_fail.c')
         .read_text(encoding='utf-8'))
+    )
     assert 'BENCH_PASS' not in bench
     for name in ('raw', 'hardware_fail', 'latch', 'clear_run'):
         assert f'bench_cmp_fail_report.{name}=BENCH_BLOCKED;' in bench

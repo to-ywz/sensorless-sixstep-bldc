@@ -48,6 +48,10 @@ void LksProtection_ExitCritical(uint32_t key);
 uint32_t LksProtection_P0Init(void);
 uint32_t LksProtection_P0ReadRaw(void);
 uint32_t LksProtection_P1ProbeArm(void);
+#ifdef M4_EXTERNAL_OC_BASELINE
+/* Isolated UP-only retry. Caller discards stale T0 after capturing FAIL1. */
+ProtectionResult LksProtection_M4RetryUpAtT0(void);
+#endif
 #ifdef M2_P1_DYNAMIC
 uint32_t LksProtection_SelectBenchOutput(uint32_t output);
 #endif

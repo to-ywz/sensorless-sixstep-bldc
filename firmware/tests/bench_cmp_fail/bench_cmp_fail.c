@@ -221,8 +221,380 @@ static void p1_poll(void)
 }
 #endif
 
+#if defined(M4_EXTERNAL_OC_BASELINE) && (!defined(M2_P1_DYNAMIC) || !defined(BENCH_TEST_CMP_FAIL) || defined(BENCH_DEBUG_UART))
+#error "M4 external OC baseline requires the isolated CMP FAIL bench, M2 pad support and no UART"
+#endif
+
+#ifdef M4_EXTERNAL_OC_BASELINE
+#include "bench_sixstep_output.h"
+
+typedef enum {
+    M4_BLOCKED, M4_READY, M4_ARMED, M4_TRIPPED, M4_ENDED, M4_ABORTED, M4_TIMED_OUT,
+    M4_RESUMED, M4_RETRY_DONE, M4_SEQUENCE_LATCHED,
+    M4_CLEARED, M4_RESTARTED, M4_RESTART_DONE
+} M4BaselineState;
+
+/* Watch commands are one-shot. Only one pad is muxed by the M2 backend. */
+volatile uint32_t g_m4_command; /* 1=start, 2=stop, 3=explicit clear */
+volatile uint32_t g_m4_pad;     /* 0..5 = UP, UN, VP, VN, WP, WN */
+volatile uint32_t g_m4_physical_stop;
+volatile uint32_t g_m4_cbc_enable;  /* 1=single, 2=alternate, 3=consecutive, 4=held OC, 5=CLEAR test. */
+volatile ProtectionResult g_m4_cbc_result=PROTECTION_BLOCKED;
+static uint32_t m4_held_oc_start;
+volatile ProtectionResult g_m4_clear_result=PROTECTION_BLOCKED;
+volatile ProtectionSnapshot g_m4_after_clear;
+volatile uint32_t g_m4_pulse_count, g_m4_trip_count, g_m4_retry_count;
+volatile ProtectionSnapshot g_m4_last_trip;
+volatile uint32_t g_m4_sync_missed;
+volatile int32_t g_m4_sync_missed_phase;
+static uint32_t m4_cbc_enabled;
+volatile uint32_t g_m4_sync_enable; /* Set before START with only P0.0 wired to OC. */
+volatile uint32_t g_m4_sync_state;  /* 0=external, 1=pending, 2=high, 3=complete */
+volatile uint32_t g_m4_sync_width_ticks;
+volatile int32_t g_m4_sync_phase;
+volatile M4BaselineState g_m4_state;
+volatile ProtectionResult g_m4_result;
+volatile ProtectionSnapshot g_m4_live, g_m4_first_trip, g_m4_after_stop;
+static uint32_t m4_last_tick, m4_elapsed_ticks;
+static uint32_t m4_start_level, m4_start_change_tick, m4_start_released;
+
+#define M4_TEST_TICKS 240000000u /* 5 s at the nominal 48 MHz core clock. */
+#define M4_TRIP_OBSERVATION_TICKS 96000u
+#define M4_SYNC_SETTLE_TICKS 96000u
+#define M4_SEQUENCE_TRIPS 3u
+#define M4_SYNC_LATEST_PHASE (-40)
+#define M4_CLEAR_TEST_HOLD_TICKS 480000000u /* 10 s at 48 MHz. */
+#define M4_HELD_OC_TRIP_DEADLINE_TICKS 9600u /* 200 us at 48 MHz. */
+#define M4_SYNC_PULSE_TICKS 480u /* 10 us at the nominal 48 MHz. */
+#define M4_START_DEBOUNCE_TICKS 960000u /* 20 ms at 48 MHz. */
+
+static uint32_t m4_start_pressed(void)
+{
+    uint32_t level=GPIO_ReadInputDataBit(GPIO2, GPIO_Pin_11)!=0u;
+    uint32_t tick=SysTick->VAL;
+    if (level!=m4_start_level) {
+        m4_start_level=level;
+        m4_start_change_tick=tick;
+    }
+    if (((m4_start_change_tick-tick)&P1_TICK_MASK)<M4_START_DEBOUNCE_TICKS)
+        return 0u;
+    if (level) {
+        m4_start_released=1u;
+        return 0u;
+    }
+    if (!m4_start_released) return 0u;
+    m4_start_released=0u;
+    return 1u;
+}
+
+static uint32_t m4_sync_poll(void)
+{
+    if (g_m4_sync_state!=1u || m4_elapsed_ticks>=M4_TEST_TICKS ||
+        !(MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT) ||
+        (MCPWM0_EIF & MCPWM0_EIF_FAIL1_IF_BIT) ||
+        LksProtection_P0ReadRaw()!=0u) return 0u;
+
+    if (g_m4_pulse_count==0u && m4_elapsed_ticks<M4_SYNC_SETTLE_TICKS)
+        return 0u;
+    /* Immediately after rearm we are in the next carrier. Alternate mode
+     * waits for one fresh wrap, leaving this carrier healthy. */
+    if (g_m4_pulse_count!=0u && m4_cbc_enabled==2u &&
+        !(MCPWM0_IF0 & MCPWM0_IF0_T0_IF_BIT)) return 0u;
+
+    uint32_t count=MCPWM0_CNT0 & 0xffffu;
+    int32_t phase=count<0x8000u ? (int32_t)count : (int32_t)count-65536;
+    if (phase>M4_SYNC_LATEST_PHASE && g_m4_pulse_count!=0u) {
+        g_m4_sync_missed=1u;
+        g_m4_sync_missed_phase=phase;
+        return 0u;
+    }
+    /* Start during UP high, well before its +600 falling edge. */
+    if (phase < -500 || phase > M4_SYNC_LATEST_PHASE || bench_sixstep_stop_requested())
+        return 0u;
+    g_m4_sync_phase=phase;
+    board_p0_stimulus_set(1u);
+    uint32_t rise=SysTick->VAL;
+    ++g_m4_pulse_count;
+    g_m4_sync_state=2u;
+    if (m4_cbc_enabled>=4u) {
+        m4_held_oc_start=rise;
+        return 0u;
+    }
+    /* Keep pulse timing separate from register snapshots and Watch updates.
+     * CMP1/FAIL1 remains active throughout this bounded loop. */
+    uint32_t stopped=0u;
+    while (((rise-SysTick->VAL)&P1_TICK_MASK)<M4_SYNC_PULSE_TICKS) {
+        stopped=bench_sixstep_stop_requested();
+        if (stopped) break;
+    }
+    board_p0_stimulus_set(0u);
+    g_m4_sync_width_ticks=(rise-SysTick->VAL)&P1_TICK_MASK;
+    g_m4_sync_state=3u;
+    return stopped;
+}
+
+static void m4_release_oc(void)
+{
+    if (g_m4_sync_state!=0u) board_p0_stimulus_set(0u);
+    if (m4_cbc_enabled>=4u && g_m4_sync_state==2u) {
+        g_m4_sync_width_ticks=m4_elapsed_ticks;
+        g_m4_sync_state=3u;
+    }
+}
+
+static void m4_finish(M4BaselineState state)
+{
+    ProtectionSnapshot snapshot;
+    g_m4_result=Protection_RequestStop();
+    LksProtection_Read(&snapshot);
+    if (m4_cbc_enabled==5u && state==M4_SEQUENCE_LATCHED &&
+        g_m4_sync_state==2u && g_m4_result==PROTECTION_FAULT &&
+        Protection_GetState()==FAULT_LATCHED && snapshot.raw_valid &&
+        snapshot.raw && !snapshot.moe && !(snapshot.tclk & MCPWM0_TCLK_BASE_CNT0_EN_BIT) &&
+        (snapshot.eif & MCPWM0_EIF_FAIL1_IF_BIT)) {
+        /* Keep the test stimulus asserted after PWM is safely stopped. */
+        g_m4_live=snapshot;
+    } else {
+        if (m4_cbc_enabled==5u && state==M4_SEQUENCE_LATCHED)
+            state=M4_ABORTED;
+        m4_release_oc();
+        LksProtection_Read(&snapshot);
+    }
+    g_m4_after_stop=snapshot;
+    g_m4_state=state;
+}
+
+static void m4_baseline_init(void)
+{
+    ProtectionResult initialized;
+    GPIO_InitTypeDef gpio;
+    bench_sixstep_stop_input_init();
+    GPIO_PinAFConfig(GPIO2, GPIO_PinSource_11, AF0_GPIO);
+    GPIO_StructInit(&gpio);
+    gpio.GPIO_Pin=GPIO_Pin_11;
+    gpio.GPIO_Mode=GPIO_Mode_IN;
+    gpio.GPIO_PuPd=GPIO_PuPd_UP;
+    GPIO_Init(GPIO2, &gpio);
+    initialized=Protection_Init();
+    g_m4_result=Protection_RequestStop();
+    if (initialized!=PROTECTION_OK || g_m4_result!=PROTECTION_OK) return;
+
+    SysTick->LOAD=P1_TICK_MASK;
+    SysTick->VAL=0u;
+    SysTick->CTRL=SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
+    m4_start_level=GPIO_ReadInputDataBit(GPIO2, GPIO_Pin_11)!=0u;
+    m4_start_change_tick=SysTick->VAL;
+    g_m4_state=M4_READY;
+}
+
+static void m4_baseline_poll(void)
+{
+    ProtectionSnapshot snapshot;
+    uint32_t command=g_m4_command;
+    uint32_t tick;
+    if (command) g_m4_command=0u;
+    g_m4_physical_stop=bench_sixstep_stop_requested();
+    if (m4_cbc_enabled==5u && g_m4_state==M4_SEQUENCE_LATCHED &&
+        g_m4_sync_state==2u) {
+        tick=SysTick->VAL;
+        m4_elapsed_ticks+=(m4_last_tick-tick)&P1_TICK_MASK;
+        m4_last_tick=tick;
+        if (m4_elapsed_ticks>=M4_CLEAR_TEST_HOLD_TICKS ||
+            g_m4_physical_stop || command==2u)
+            m4_release_oc();
+    }
+    if (g_m4_physical_stop || command==2u) {
+        if (g_m4_state==M4_READY || g_m4_state==M4_ARMED ||
+            g_m4_state==M4_TRIPPED || g_m4_state==M4_RESUMED ||
+            g_m4_state==M4_CLEARED || g_m4_state==M4_RESTARTED)
+            m4_finish(M4_ABORTED);
+        return;
+    }
+    if (command==3u) {
+        if (m4_cbc_enabled==5u && g_m4_state==M4_SEQUENCE_LATCHED &&
+            g_m4_sync_state==2u && LksProtection_P0ReadRaw()!=1u) {
+            /* The held-input experiment is invalid if OC failed to stay high. */
+            g_m4_clear_result=PROTECTION_INVALID;
+            m4_finish(M4_ABORTED);
+            return;
+        }
+        if (g_m4_state!=M4_SEQUENCE_LATCHED) {
+            g_m4_clear_result=PROTECTION_INVALID;
+            return;
+        }
+        g_m4_clear_result=Protection_RequestClear();
+        LksProtection_Read(&snapshot);
+        g_m4_after_clear=snapshot;
+        if (g_m4_clear_result==PROTECTION_OK) {
+            /* Discard any held START. CLEAR must not produce an output pulse. */
+            m4_start_released=0u;
+            m4_start_level=GPIO_ReadInputDataBit(GPIO2, GPIO_Pin_11)!=0u;
+            m4_start_change_tick=SysTick->VAL;
+            g_m4_state=M4_CLEARED;
+        }
+        return;
+    }
+    if (g_m4_state==M4_CLEARED) {
+        if (command==1u || m4_start_pressed()) {
+            if (bench_sixstep_stop_requested()) {
+                m4_finish(M4_ABORTED);
+                return;
+            }
+            g_m4_result=Protection_RequestRun();
+            if (g_m4_result!=PROTECTION_OK) {
+                m4_finish(M4_ABORTED);
+                return;
+            }
+            m4_last_tick=SysTick->VAL;
+            m4_elapsed_ticks=0u;
+            g_m4_state=M4_RESTARTED;
+        }
+        return;
+    }
+    if (g_m4_state==M4_READY && (command==1u || m4_start_pressed())) {
+        uint32_t pad=g_m4_pad;
+        uint32_t sync=g_m4_sync_enable;
+        uint32_t cbc=g_m4_cbc_enable;
+        if (sync>1u || cbc>5u || (cbc && !sync) || (sync && pad!=0u) ||
+            !LksProtection_SelectBenchOutput(pad)) {
+            m4_finish(M4_ABORTED);
+            return;
+        }
+        m4_cbc_enabled=cbc;
+        if (sync) {
+            board_p0_stimulus_init();
+            g_m4_sync_state=1u;
+        }
+        if (bench_sixstep_stop_requested()) {
+            m4_finish(M4_ABORTED);
+            return;
+        }
+        g_m4_result=Protection_RequestRun();
+        if (g_m4_result!=PROTECTION_OK) {
+            m4_finish(M4_ABORTED);
+            return;
+        }
+        m4_last_tick=SysTick->VAL;
+        m4_elapsed_ticks=0u;
+        g_m4_state=M4_ARMED;
+    }
+    if (g_m4_state!=M4_ARMED && g_m4_state!=M4_TRIPPED &&
+        g_m4_state!=M4_RESUMED && g_m4_state!=M4_RESTARTED) return;
+
+    /* Each foreground poll is shorter than one 24-bit SysTick wrap. */
+    tick=SysTick->VAL;
+    m4_elapsed_ticks+=(m4_last_tick-tick)&P1_TICK_MASK;
+    m4_last_tick=tick;
+    if (m4_cbc_enabled && g_m4_state==M4_RESUMED && g_m4_sync_state==1u) {
+        /* Poll the carrier directly until the follow-up shot is emitted. */
+        if (m4_sync_poll()) {
+            g_m4_physical_stop=1u;
+            m4_finish(M4_ABORTED);
+        } else if (g_m4_sync_state==1u &&
+                   (g_m4_sync_missed || m4_elapsed_ticks>=M4_TRIP_OBSERVATION_TICKS ||
+                    !(MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT) ||
+                    (MCPWM0_EIF & MCPWM0_EIF_FAIL1_IF_BIT))) {
+            g_m4_sync_missed=1u;
+            m4_finish(M4_ABORTED);
+        }
+        if (g_m4_state!=M4_RESUMED || g_m4_sync_state==1u) return;
+    }
+    LksProtection_Read(&snapshot);
+    g_m4_live=snapshot;
+    if (!snapshot.config_valid || !snapshot.raw_valid) {
+        m4_finish(M4_ABORTED);
+        return;
+    }
+    if (g_m4_state==M4_RESTARTED) {
+        if (!snapshot.moe || snapshot.raw || (snapshot.eif & MCPWM0_EIF_FAIL1_IF_BIT))
+            m4_finish(M4_ABORTED);
+        else if (m4_elapsed_ticks>=M4_TEST_TICKS)
+            m4_finish(M4_RESTART_DONE);
+        return;
+    }
+    if ((g_m4_state==M4_ARMED || g_m4_state==M4_RESUMED) &&
+        (snapshot.eif & MCPWM0_EIF_FAIL1_IF_BIT)) {
+        if ((g_m4_state==M4_RESUMED && g_m4_sync_state!=3u) ||
+            (m4_cbc_enabled && g_m4_pulse_count!=g_m4_trip_count+1u)) {
+            m4_finish(M4_ABORTED);
+            return;
+        }
+        if (g_m4_trip_count==0u) g_m4_first_trip=snapshot;
+        g_m4_last_trip=snapshot;
+        ++g_m4_trip_count;
+        if (m4_cbc_enabled==3u && g_m4_trip_count>=M4_SEQUENCE_TRIPS) {
+            m4_finish(snapshot.moe ? M4_ABORTED : M4_SEQUENCE_LATCHED);
+            return;
+        }
+        if (m4_cbc_enabled) MCPWM0_IF0=MCPWM0_IF0_T0_IF_BIT;
+        m4_last_tick=SysTick->VAL;
+        m4_elapsed_ticks=0u;
+        g_m4_state=M4_TRIPPED;
+    }
+    if (m4_cbc_enabled>=4u && g_m4_sync_state==2u) {
+        if (g_m4_state==M4_TRIPPED) {
+            if (!snapshot.raw || snapshot.moe ||
+                !(snapshot.eif & MCPWM0_EIF_FAIL1_IF_BIT))
+                m4_finish(M4_ABORTED);
+            else if (m4_elapsed_ticks>=M4_TRIP_OBSERVATION_TICKS)
+                m4_finish(M4_SEQUENCE_LATCHED);
+        } else if (((m4_held_oc_start-SysTick->VAL)&P1_TICK_MASK)
+                   >=M4_HELD_OC_TRIP_DEADLINE_TICKS) {
+            m4_finish(M4_ABORTED);
+        }
+        return;
+    }
+    if (g_m4_state==M4_ARMED && m4_sync_poll()) {
+        g_m4_physical_stop=1u;
+        m4_finish(M4_ABORTED);
+        return;
+    }
+    if (g_m4_state==M4_RESUMED) {
+        if (!snapshot.moe || snapshot.raw || (snapshot.eif & MCPWM0_EIF_FAIL1_IF_BIT))
+            m4_finish(M4_ABORTED);
+        else if (g_m4_trip_count==(m4_cbc_enabled==1u ? 1u : M4_SEQUENCE_TRIPS)) {
+            if (m4_elapsed_ticks>=M4_TRIP_OBSERVATION_TICKS)
+                m4_finish(M4_RETRY_DONE);
+        } else if (m4_elapsed_ticks>=M4_TRIP_OBSERVATION_TICKS) {
+            m4_finish(M4_ABORTED);
+        }
+        return;
+    }
+    if (g_m4_state==M4_TRIPPED) {
+        if (m4_cbc_enabled && !snapshot.moe && !snapshot.raw &&
+            m4_elapsed_ticks<M4_TRIP_OBSERVATION_TICKS) {
+            g_m4_cbc_result=LksProtection_M4RetryUpAtT0();
+            if (g_m4_cbc_result==PROTECTION_OK) {
+                m4_last_tick=SysTick->VAL;
+                m4_elapsed_ticks=0u;
+                ++g_m4_retry_count;
+                if (m4_cbc_enabled>1u && g_m4_trip_count<M4_SEQUENCE_TRIPS) {
+                    if (m4_cbc_enabled==2u) MCPWM0_IF0=MCPWM0_IF0_T0_IF_BIT;
+                    g_m4_sync_state=1u;
+                }
+                g_m4_state=M4_RESUMED;
+                return;
+            }
+            if (g_m4_cbc_result==PROTECTION_FAULT) {
+                m4_finish(M4_ABORTED);
+                return;
+            }
+        }
+        if (snapshot.moe) m4_finish(M4_ABORTED);
+        else if (m4_elapsed_ticks>=M4_TRIP_OBSERVATION_TICKS)
+            m4_finish(M4_ENDED);
+    } else if (m4_elapsed_ticks>=M4_TEST_TICKS) {
+        m4_finish(M4_TIMED_OUT);
+    }
+}
+#endif
+
 void bench_cmp_fail_init(void)
 {
+#ifdef M4_EXTERNAL_OC_BASELINE
+    m4_baseline_init();
+    return;
+#endif
     ProtectionSnapshot s;
     ProtectionFaultInfo f;
     bench_cmp_fail_report.completed=0u;
@@ -262,6 +634,10 @@ void bench_cmp_fail_init(void)
 }
 void bench_cmp_fail_poll(void)
 {
+#ifdef M4_EXTERNAL_OC_BASELINE
+    m4_baseline_poll();
+    return;
+#endif
 #ifdef M2_P1_DYNAMIC
     p1_poll();
     recovery_poll();

@@ -1,3 +1,4 @@
+#include "cbc_policy.h"
 /**
  * @file protection_manager.c
  * @brief 严重故障优先锁存；RUN、STOP、CLEAR互不隐式替代。
@@ -120,4 +121,64 @@ void Protection_GetFaultInfo(ProtectionFaultInfo *out)
     uint32_t key=LksProtection_EnterCritical();
     if (out != 0) *out=fault;
     LksProtection_ExitCritical(key);
+}
+
+void Cbc_Init(CbcPolicy *policy, uint32_t fault_period_limit)
+{
+    policy->state = CBC_DISARMED;
+    policy->consecutive_fault_periods = 0u;
+    policy->fault_period_limit = fault_period_limit;
+}
+
+bool Cbc_Run(CbcPolicy *policy, bool safe_to_start)
+{
+    if (policy->state != CBC_DISARMED || !safe_to_start ||
+        policy->fault_period_limit == 0u) return false;
+    policy->state = CBC_RUNNING;
+    return true;
+}
+
+void Cbc_Stop(CbcPolicy *policy)
+{
+    if (policy->state == CBC_LATCHED) return;
+    policy->state = CBC_DISARMED;
+    policy->consecutive_fault_periods = 0u;
+}
+
+void Cbc_Latch(CbcPolicy *policy)
+{
+    policy->state = CBC_LATCHED;
+}
+
+bool Cbc_Clear(CbcPolicy *policy, bool hardware_clear_verified)
+{
+    if (policy->state != CBC_LATCHED || !hardware_clear_verified) return false;
+    policy->state = CBC_DISARMED;
+    policy->consecutive_fault_periods = 0u;
+    return true;
+}
+
+bool Cbc_OnBoundary(CbcPolicy *policy, bool trip, bool active, bool valid)
+{
+    bool was_held = policy->state == CBC_HOLD;
+    if (policy->state != CBC_RUNNING && !was_held) return false;
+    if (!valid) {
+        Cbc_Latch(policy);
+        return false;
+    }
+    if (trip || active) {
+        ++policy->consecutive_fault_periods;
+        if (policy->consecutive_fault_periods >= policy->fault_period_limit) {
+            Cbc_Latch(policy);
+            return false;
+        }
+    } else if (!was_held) {
+        policy->consecutive_fault_periods = 0u;
+    }
+    if (active) {
+        policy->state = CBC_HOLD;
+        return false;
+    }
+    policy->state = CBC_RUNNING;
+    return trip || was_held;
 }

@@ -1,8 +1,103 @@
 # V0.2 — 采样可信性与硬件过流关断：阶段执行计划
 
-## 当前总控状态（2026-11-27）
+## M4 执行记录（2026-11-28）
 
-本节是当前进度、M3验收、M4准备和性能backlog的唯一维护入口；下文原阶段计划、2026-11-17检查点及其“下一步”均按历史时点保留，不再作为当前待执行清单。
+**2026-11-30 隔离台架专项收尾。** UP 单次恢复、隔拍限流、连续三拍升级、持续 OC 关断、CLEAR 拒绝和显式重启均已取得本阶段功能证据。独立严重级、六扇区真实电流覆盖、60 A 动作精度与功率级动态验证仍待后续，V0.2 功率级保持未放行。
+
+本地 main 和本地 origin/main 跟踪引用均以 `426f1784ccdb7a6e582be2186e58b329cc8f88d3` 为基线。保留本地 main.c、M3 bench、Keil 配置和原构建产物的未提交改动。DEBUG-01 结束专项开发，运行遥测和串口性能留在 backlog。M4 使用无 UART 编译配置，实板观察采用 Keil Watch 和示波器。M2、M3 保持既定验收结论。
+
+### M4-01 六扇区快速保护
+
+依据[换相表](../../firmware/motor/commutation/sixstep_table.c)、[高侧 PWM/低侧常开实现](../../firmware/platform/lks32mc071/bench_sixstep_output.c)、[采样映射](../../hardware/boards/lks32mc071/sampling.md)。下表为理想稳态正向电流推导，换相重叠、回生及实际板上死区另行确认。高侧 PWM 关断而回流相低侧仍开通时，正常续流可经过源相低侧体二极管及回流相低侧，源相 shunt 的电流极性与其作为回流相时相反。
+
+| 扇区 | PWM 源相 → 常开低侧回流相 | 浮空相 | 固定 U/OPA2 的可见范围 |
+|---|---|---|---|
+| 0 | U → V | W | 主导通期间 U 低侧无负载电流。关断续流时 U 低侧可能见反极性电流 |
+| 1 | U → W | V | 同扇区 0，回流低侧换成 W |
+| 2 | V → W | U | PWM 导通和正常续流均无 U 负载电流 |
+| 3 | V → U | W | U 位于主导通和正常续流回路，窗口受边沿、换相及模拟链限制 |
+| 4 | W → U | V | 同扇区 3，PWM 源相换成 W |
+| 5 | W → V | U | PWM 导通和正常续流均无 U 负载电流 |
+
+固定 CMP1/OPA2 明确缺扇区 2、5。扇区 0、1 的反极性续流不能保障主导通脉冲内截断，且需核查 OPA 共模、输出摆幅和单阈值极性。CMP1 内部仅可选 OPA2/OPA3 或外部输入。切换内部 MUX 无法访问 OPA0/OPA1，CMP0 留给 BEMF。M3 采样窗口及 ADC 重构用于旁证和诊断。
+
+R69 经 OPA3 的差分 RC 估算为 2 ms／约 80 Hz，CE2 和 C25～C27 的局部回路还能旁路 R69。仅改 C7 不能解决回流覆盖。OC/P2.1 已有 M2 逻辑注入证据。图纸显示该网经 R24 接 PGND，R25 接 PGND/GND，另有 C9，因此仍需确认实装负载、电平、共模及信号归属。现有证据未显示有独立全相快速电流源接入 OC。
+
+**总控决策项**。推荐保留 CMP0 BEMF、CMP1→FAIL1 路由，在现有 R15/R16/R17 上增加经共模和极性核定的高速检测及硬件合并，输出经电平/极性匹配送 OC/CMP1。验证源相/回流相交接、续流及反向电流。需要双极保护时使用窗口检测。严重级若要求独立异步动作，增加高阈值比较和独立锁存关断，或硬件锁住同一输出直至显式复位。三相 shunt 仍无法覆盖绕开低侧的故障路径。若这些路径也属于保护范围，再评估相线传感或驱动器独立过流关断。等待总控确认硬件路线后再深化接线和器件选型。
+
+5 mΩ 在 60 A 产生名义 300 mV 分流压降。线性前端的比较阈值为实测零点加有符号增益乘该压降。核查实际 shunt 容差、脉冲额定和温漂、Kelvin 取样、增益/偏置、噪声裕量、OPA 共模/摆幅与饱和恢复、CMP 阈值分辨率及误差。仅计算 300 mV 不能确定 DAC 码或 60 A 动作精度。二级幅值阈值及连续异常周期数均待硬件和热/电气限值确定。
+
+### M4-02 / M4-03 CBC 与锁存
+
+复用 M2 的 CMP1 RAW→FAIL1 硬件截断及六路默认态证据。CNT0 在 FAIL 后继续计数。手册指向更新事件触发 TR0_AEC，同时清 FAIL0/1 EIF 并置 MOE。T0 是完整载波回卷，T1 是零点。手动 UPDATE、持续 FAIL 和更新同拍的优先级尚待测。建议首选 AEC 关闭，通过独占的受控恢复接口，在有确定输出安全区间的 T0 边界完成读回和恢复。错过边界、检测仍有效、换相未完成、STOP 或锁存时不得重新授权输出。若无法保证写入时序或独立锁存优先级，应维持关断。将 AEC 作为隔离试验候选时，必须证明二级还有独立硬件门控，且任何更新均无法覆盖它。
+
+首轮方案使用 CMP 不开窗/不消隐建立对照。零分频仍约需 16 个滤波时钟，48 MHz 名义值约 0.333 μs，另有模拟和同步延迟。验证 RAW 在关闭窗口时的实际状态和窗口重开后的行为，再按波形决定最小消隐和滤波。用最短有效 PWM 导通脉冲校核盲区，严重源应保留独立关断能力。M3 的 ADC 采样资格不能直接复用成 CMP 开窗配置。
+
+便携状态机见 [CBC 接口](../../firmware/application/protection/cbc_policy.h)。一级由硬件立即截断，状态机只在平台确认的后续安全边界评估恢复。持续有效的源或连续触发达到配置上限时升级。严重故障、观测无效或恢复不确定进入二级锁存。STOP 保持既有锁存。CLEAR 需输出关闭并复核硬件故障已清，只回待机，随后显式 RUN。平台应将严重事件和 STOP 放在边界恢复之前，使用单一输出权限所有者，捕获 EIF 后只 W1C 对应位并复核 RAW、EIF、MOE 和边界时限。待确认覆盖及恢复竞争前，便携逻辑未接入实际 PWM 运行入口，常规平台 RUN/CLEAR 门禁继续保持。
+
+### M4-04 验证与放行
+
+- 全量 GCC Mock 退出 0。原 `config_valid` 失败来自源码守卫把 `M2_P1_DYNAMIC` 实验分支也当成默认配置检查。现在仍执行默认分支的资格位、MOE、CLEAR、FAIL 和 bench 断言。45 个保护管理器用例、CBC 新用例及现有电流采样/输出/诊断回归通过。
+- 按原 Keil 主 Target 源文件列表编译和链接，离线运行 Arm Compiler 6，使用现有 RTE、CMSIS 6.1.0 和 Linko LKS07x 1.2.0。为此次构建定义 `BENCH_TEST_CURRENT_SAMPLE`，省略 UART 宏。42 个编译/汇编单元，0 错误，SDK 仍报告 flash 头文件路径大小写警告。AXF Code 7108 B、RO 244 B、RW 4 B、ZI 1884 B。策略编入对象文件，由于尚无运行入口引用，未保留在 AXF。仅临时输出对象、MAP 和 AXF，未复制工程或覆盖原构建产物。AXF SHA-256 `964e0b9448c5bbb89307235610e52a4633fb662432450ab6eec938469a8b22f4`。
+- 首轮隔离台架待单独授权。断电确认控制板与功率板的六路 HIN/LIN 物理隔离，主母线断开并确认储能释放，驱动无供电，电机断开。随后仅给控制板供电，先通过物理 STOP 验证默认输出停稳、解除 STOP 无自行启动。示波器同步留存注入源、PWM 边界和被测 pad 波形，Keil Watch 记录 RAW、EIF、MOE、CNT0、锁存和重试次数。使用合法输入幅度，遍历周期中段及 T0 前后短/长脉冲、持续输入、多周期重复触发、换相 UPDATE、严重级与 STOP 抢占恢复、CLEAR 后显式 RUN。六路分别覆盖。记录同周期无复通、恢复位置、关断延迟和最短可检脉冲。
+- 下一阶段阻塞为全扇区快速硬件输入路线的总控决策，以及独立的隔离台架授权和 T0 恢复/锁存优先级证据。真实 60 A 阈值精度、功率级动态保护及带载属于后续分别授权和实测的证据，逻辑注入只覆盖 MCU 关断与恢复链。
+
+### 隔离外部 OC 注入基线
+
+原工程的 CMP/FAIL 台架新增实验配置，编译宏为 `BENCH_TEST_CMP_FAIL`、`M2_P1_DYNAMIC` 和 `M4_EXTERNAL_OC_BASELINE`，关闭 UART。复用 M2 一次只映射一个 PWM pad 的路径。M4 入口只接受外部 OC 刺激，不启动板内刺激脚，也不开放自动恢复。P2.12 物理 STOP、Watch 主动停止、超时或配置异常均终止本轮。STOP 释放不触发重新运行。Watch 使用 `g_m4_pad` 选择 pad，`g_m4_command` 写 1 开始、写 2 停止，观察 `g_m4_state`、`g_m4_physical_stop`、`g_m4_live`、`g_m4_first_trip` 和 `g_m4_after_stop`。每次复位仅运行一次。2026-11-29 台架迭代将未触发运行窗口由约 100 ms 延长至约 5 s。超时进入 M4_TIMED_OUT，物理 STOP 或 Watch 中止进入 M4_ABORTED，FAIL1 触发后的约 2 ms 观察窗口保持。无 UART Keil 离线重建通过，42 个编译/汇编单元，Code 4896 B。测试需由示波器捕获注入和 pad 波形，Watch 快照不能证明最短脉宽或事件先后。
+
+第一轮先做物理 STOP，随后用 PWM 边沿触发外部信号源，在单个导通脉冲内送入并撤掉 OC 刺激，逐 pad 留存截断及保持波形。首个版本保留锁存作为对照；后续 CBC 版本按单次、隔拍、连续触发三组波形验收成功恢复的周期及锁存优先级。逻辑注入不需要 10 A 或 60 A 电流源。
+
+全量 GCC Mock 退出 0。该无 UART 实验配置用原工程主 Target 的 42 个编译/汇编单元完成 Keil Arm Compiler 6 编译及链接，0 错误、0 警告（沿用工程的 SDK 路径大小写警告设置）。AXF Code 4900 B、RO 224 B、RW 4 B、ZI 2028 B。仅临时输出对象和链接产物。
+
+#### 2026-11-29 隔离台架用户波形
+
+用户上传 5 张示波器照片。图 1–2 为 STOP，图 3–4 为 OC，图 5 为 PWM 基线。按通道波形判读，CH2 为 PWM、CH3 为低有效 STOP、CH1 为 OC。
+
+- 图 5 的 CH2 正常周期读数 99.287 µs，频率 10.071 kHz，高电平约 25 µs。图 4 触发附近的自动频率读数不作为正常 PWM 周期。
+- 图 1–2 支持 STOP 功能通过。图 2 中 PWM 已经运行，STOP 拉低后后续脉冲消失。图 1 放开 STOP 后可见窗口内没有重新启动。图 2 光标未对齐 STOP 和 PWM 边沿，屏显 ΔX 不作为 STOP 延迟。
+- 图 4 支持该 PWM pad 的 OC 单次截断。STOP 保持高，OC 上升时 PWM 正处于高电平，最后一个 PWM 脉冲比基线短。图 4 表明 OC 撤销后在截图可见的短窗口仍为低，未覆盖撤销后的完整 PWM 周期。图 3 是长时基总览。两张图不能给出正式关断延迟或最短可检脉宽。该轮未提供首次触发和停机后寄存器快照，FAIL1 置位、MOE 清零和保持按待补证据记录。
+- 本轮为隔离锁存对照。下一张证据建议用 OC 上升沿单次触发，同时留出至少 3 个正常周期的触发后区间，保存 g_m4_first_trip 和 g_m4_after_stop。后续 CBC 版本在同样条件下验证同周期无复通与下一安全拍恢复。
+
+补充波形与 Watch：首次触发 RAW=1、EIF=0x20、MOE=0、TCLK=0x44，CNT0 仍运行。软件 STOP 后 RAW=0、EIF=0x20、MOE=0、TCLK=0x04，CNT0 已停。均为 FAIL012=0x420、SDCFG=0、config_valid=1、hardware_qualified=0。补充波形为 CH1/OC 下降沿视图、500 µs/格，CH3/STOP 全程高，OC 下降后 CH2 保持低约 1.5 ms。OC 高电平约 2 ms，与软件 STOP 的约 2 ms 观察窗口接近，本图不能单独量化 OC 撤除后、软件 STOP 前的保持时间。结合前次短脉冲截断证据，确认本次单 pad 的锁存对照功能，下一阶段为独立 CBC 恢复验证。
+
+隔离台架单次启动增加 P2.11（核心板 P1-26）低有效物理 START，带内部上拉和约 20 ms 消抖，必须先观察到稳定释放。START 与 Watch 启动共用许可检查，物理 STOP 优先。终止后仍需复位才能开始下一轮。暂用外部 OC 锁存对照模式，后续同步 OC 注入与 CBC 恢复单独验证。
+
+用户确认物理 START 台架运行稳定。隔离锁存对照新增同步单脉冲选择：断电仅接 P0.0 到 OC、断开外部驱动源，g_m4_pad=0、g_m4_sync_enable=1 后按 START。每轮取样 CNT0，相位进入 UP 导通段时送约 10 µs 单脉冲，记录 g_m4_sync_phase 和 g_m4_sync_width_ticks，由示波器确认实际时序。默认 g_m4_sync_enable=0 仍接受外部注入。无 UART Keil 42 单元完成编译及链接；同步时序尚无实板证据，尚未开放 CBC 重开。
+
+同步注入首测：用户按 START 后，CH1/OC 在 CH2/UP 为高时上升，UP 随即拉低。Watch 为 M4_ENDED、pad=0、physical_stop=0、sync_enable=1。10 µs/格截图估读 OC 高约 30 µs，屏显 37.4 µs 光标未对齐 OC 边沿。改为在有界 SysTick 循环内直接撤销 OC，循环内检查 STOP 并可终止本轮。42 单元无 UART Keil 编译和链接通过。用户复测新版 OC 高电平为 12.4 µs（名义设定 10 µs）。该读数作为下一轮 CBC 注入的实际脉宽记录。本次仅报告脉宽，OC 与 UP 相对相位沿用前轮证据并在 CBC 同屏复核。锁存行为保持，CBC 复通未启用。
+
+隔离 CBC 单次恢复实验已离线集成。默认仍为锁存对照，选择 g_m4_pad=0、g_m4_sync_enable=1、g_m4_cbc_enable=1 才启用。记录首次 FAIL 后清旧 T0 标记，等待后续 T0，在 UP 下一活动段前的限定 CNT0 区间，要求 OC 已撤除且 STOP 未断言，单次 W1C FAIL1 并复核后尝试置 MOE，AEC 保持关闭。重触发或复核失败即结束，成功恢复后约 2 ms 主动结束。用 CH1 OC 上升沿单次触发，CH2 UP，50 µs/格，比较恢复首个 UP 上升沿与故障前约 100 µs 周期。观察 g_m4_cbc_result 和最终 M4_RETRY_DONE。无 UART Keil 42 单元编译、链接通过，Code 5748 B。该模式仅供隔离 UP 单次恢复实测。连续逐拍限流、严重级独立门控和实板恢复竞争保持待验证。
+
+UP 单次 CBC 隔离实板功能通过。用户波形 CH1=OC、CH2=UP，50 µs/格，CH1 下降沿触发。正常周期 99.283 µs，正常高脉冲约 25 µs，触发拍提前截短至约 6–7 µs，OC 回落后同拍未复通，下一 UP 上升沿距被截短拍的原上升沿约 99 µs。Watch 为 M4_RETRY_DONE、PROTECTION_OK、physical_stop=0；首次故障 EIF=0x20、MOE=0、TCLK=0x44、RAW=0（采样时注入已释放）；结束 EIF=0、MOE=0、TCLK=0x04。SDCFG=0。仅覆盖这个 pad 的这次同步短脉冲和受控恢复，连续逐波、持续超限及二级锁存优先级仍待验证。
+
+隔拍及连续三拍隔离 UP 实验离线集成。沿用 P0.0→OC、pad=0、sync_enable=1；cbc_enable=2 计划隔一拍注入三次、允许三次恢复，期望 M4_RETRY_DONE。cbc_enable=3 计划连续三拍注入，前两次恢复，第三次保持 FAIL1 并终止进入 M4_SEQUENCE_LATCHED，不接受 START 复通。Watch 保存 pulse_count、trip_count、retry_count 和 after_stop；示波器用 CH1 OC 上升沿单次触发，CH2 UP，100 µs/格，以健康拍和脉冲间距直接判定。若错过计划相位或前次硬件动作异常则中止。三拍为台架参数，严重级独立硬件通路和产品门限待确认。Arm Compiler 6 无 UART 42 单元编译/链接通过，Code 5980 B。
+
+多拍首测两种模式均为 pulse/trip/retry=1/1/1、M4_ABORTED，STOP=0、CBC 恢复结果 OK。首拍恢复成功，后续注入未发出。修订为在恢复后直接轮询 CNT0，模式 2 清旧 T0 并等待一次新回卷，模式 3 在本次恢复的载波内执行下一注入，移除依赖 SysTick 名义间距的窄重合条件。记录 g_m4_sync_missed 与 g_m4_sync_missed_phase。修正版 42 单元离线编译链接通过（Code 6056 B），待实板复测。
+
+修正版多拍复测。模式 2 Watch 为 M4_RETRY_DONE、PROTECTION_OK、pulse/trip/retry=3/3/3，物理 STOP=0。所给 50 µs/格波形只显示一次注入和下一健康拍，隔拍全序列波形待补。模式 3 Watch 为 M4_SEQUENCE_LATCHED、pulse/trip/retry=3/3/2、物理 STOP=0。100 µs/格波形显示 OC 连续三次约隔 100 µs，三个 UP 脉冲均提前截断，第三次后可见多个周期内无 UP 脉冲。模式 3 连续三拍升级锁存功能通过本次隔离 UP 台架，独立严重级、长持续异常和生产解锁路径仍待验证。
+
+模式 2 隔拍 CBC 全景补证通过。CH1=OC、CH2=UP、100 µs/格。图内三次 OC 注入相隔各约 200 µs，对应 UP 高脉冲均被截短，两次注入之间有一完整健康拍，第三次注入后可见正常 UP 恢复。CH2 正常周期读数 99.249 µs。结合前次 M4_RETRY_DONE 和 pulse/trip/retry=3/3/3，隔离 UP 的单次、隔拍和连续三拍升级均有实板功能证据。全六扇区实际电流、独立严重级关断、显式清除和功率级仍待验证。
+
+隔离 UP 显式 CLEAR 及重启实验离线实现。模式 3 到 M4_SEQUENCE_LATCHED 后保持原现场，不复位，先按 START 确认维持锁存。OC 释放、STOP 松开后在 Watch 写 g_m4_command=3，复用保护管理器和平台的故障清除，期望 M4_CLEARED、g_m4_clear_result=PROTECTION_OK、g_m4_after_clear 的 RAW=0、EIF bit5=0、MOE=0、CNT0 已停。若按住 START 发 CLEAR，仍须松开后重新按下才允许再次启动。独立启动后进入 M4_RESTARTED，约 5 s 正常 UP 无自动注入，STOP 可提前终止。原首次/末次故障快照与三拍计数保留。无 UART Keil Arm Compiler 6 离线编译链接完成 42 单元，Code 6520 B。此步骤为软件升级锁存清除的隔离验证，严重级独立硬件关断和六扇区覆盖仍待硬件路线。
+
+CLEAR 首轮未进入锁存：模式 3 在注入/故障/恢复 2/2/2 后，第三拍相位 -103 超过实验截止 -120，进入 M4_ABORTED；写 CLEAR 正确返回 PROTECTION_INVALID。将台架 OC 注入最晚相位调整到 -40，仍在 UP 高电平段，保留仅允许 M4_SEQUENCE_LATCHED 执行 CLEAR 的门禁。42 单元离线构建通过，待复测。
+
+显式 CLEAR 复测：模式 3 的 pulse/trip/retry=3/3/2，sync_missed=0，Watch 显示 M4_CLEARED 和 g_m4_clear_result=PROTECTION_OK；用户确认随后按物理 START 可重新输出 PWM。已获得清除和显式重启的隔离 UP 功能证据。CLEAR 后、再次 START 前的 UP 保持低状态及 g_m4_after_clear 寄存器快照未随本次截图提供，单列为待补证据。
+
+持续 OC 隔离实验离线完成：pad=0、sync_enable=1、cbc_enable=4。按 START 后自动起一次连续 OC，首次 FAIL 后保持约 2 ms（约 20 拍），持续检查 RAW=1、EIF bit5=1、MOE=0，结束时先 STOP/锁存再释放 OC。无触发在约 200 µs 内中止，物理 STOP 优先。期望 M4_SEQUENCE_LATCHED、注入/故障/恢复=1/1/0，撤除后按 START 仍无 UP，显式 CLEAR 再独立 START 才恢复。用 CH1 OC 上升沿触发、CH2 UP、500 µs/格，将触发放在靠左位置以覆盖 OC 回落。无 UART Keil 42 单元编译链接通过，Code 6636 B。2 ms 为台架时间，独立硬件严重关断仍待验证。
+
+模式 4 持续 OC 隔离 UP 实测功能通过。CH1 为 OC、CH2 为 UP，CH2 上升沿触发，500 µs/格。OC 约在 2.390 ms 上升、4.535 ms 下降，光标差约 2.145 ms。UP 在 OC 前正常输出，OC 有效期间及撤销后可见窗口内均无复通。前轮 Watch 为 M4_SEQUENCE_LATCHED，注入/故障/恢复=1/1/0，作为同配置独立证据。该结果仅覆盖持续模拟 OC 的单 pad 隔离试验，独立严重过流硬件和全扇区真实覆盖仍待验证。
+
+按总控决定，本轮推进 OC 有效时拒绝 CLEAR，STOP 与恢复竞争测试暂不安排，独立严重级另行推进。新增隔离 UP 模式 5：pad=0、sync_enable=1、cbc_enable=5，START 后触发一次 FAIL1，停止 PWM 计数并锁存，OC 最多保持约 10 s。sync_state=2 时写 command=3，期望 PROTECTION_INVALID、M4_SEQUENCE_LATCHED，after_clear 中 RAW=1、EIF bit5=1、MOE=0。保存证据后写 command=2 或等超时释放模拟 OC，仍锁存；sync_state=3 后再次写 3，期望 PROTECTION_OK、M4_CLEARED、RAW=0、EIF bit5=0、MOE=0。再按独立 START 才恢复 UP。无 UART Keil 42 单元编译链接通过，Code 6848 B，待隔离实板。
+
+用户报告模式 5 第 1 项测试完成。截图同屏显示 cbc_enable=5、M4_SEQUENCE_LATCHED、g_m4_clear_result=PROTECTION_INVALID、pulse/trip/retry=1/1/0、STOP=0、sync_missed=0，支持 CLEAR 被拒绝且锁存维持；同次 g_m4_after_clear.raw 和 OC 释放后二次 CLEAR 未截图，按用户报告与截图证据范围记录。允许条件下的 CLEAR 和独立 START 已由前次模式 3 证据支持。第 2 项暂不安排，第 3 项独立严重级仍待硬件路线。
+
+2026-11-30 总控决定：第 3 项独立严重过流硬件关断本轮跳过，保留待验证。维持隔离台架 P0.0→OC 既有接线，不追加焊接或第二路注入。BKIN0→FAIL0 保留为候选，独立关断及其对 CBC 恢复的优先级未验收；生产六扇区真实覆盖、60 A 阈值与功率级验证继续保留待办。
+
+## M4 启动前总控状态（2026-11-27）
+
+本节保留 M4 启动前的项目状态、M3 验收及性能 backlog。M4 当前进度见上文，原阶段计划和 2026-11-17 检查点按各自时点保留。
 
 依据：用户在「项目审核」接受M2核心关闭和H1性能项后移，并在本次仓库一致性更新中再次确认；实测事实复用[既有M2证据](../reports/2026-11-18_M2-RTT-evidence.md)，软件证据复用[WP1 Mock 45/45](../reports/2026-11-18_V02-01-software-mock-regression.md)、[WP2主Target构建](../reports/2026-11-18_V02-02-keil-primary-build.md)及[WP3-A静态审核](../reports/2026-11-18_WP3-A-protection-chain-static-review.md)。本次复用 M2 结论并登记 M3 软件证据。
 

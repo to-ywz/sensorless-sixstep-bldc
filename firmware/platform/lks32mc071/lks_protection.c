@@ -283,3 +283,44 @@ uint32_t LksProtection_P1ProbeArm(void)
     LksProtection_ExitCritical(key);
     return armed;
 }
+
+#ifdef M4_EXTERNAL_OC_BASELINE
+/* Unsigned encodings of -2400..-1200. UP first compares at -600. */
+static uint32_t m4_up_off_window(void)
+{
+    uint32_t count=MCPWM0_CNT0 & 0xffffu;
+    return count >= (uint16_t)-2400 && count <= (uint16_t)-1200;
+}
+
+ProtectionResult LksProtection_M4RetryUpAtT0(void)
+{
+    const uint32_t flags=MCPWM0_EIF_FAIL1_IF_BIT | MCPWM0_EIF_FAIL0_IF_BIT;
+    uint32_t key=LksProtection_EnterCritical();
+    ProtectionSnapshot snapshot;
+    ProtectionResult result=PROTECTION_BLOCKED;
+    LksProtection_Read(&snapshot);
+    if (p1_output==0u && snapshot.config_valid && snapshot.raw_valid &&
+        !snapshot.raw && !snapshot.moe && (snapshot.eif & flags)==FAIL1_FLAG &&
+        (snapshot.tclk & MCPWM0_TCLK_BASE_CNT0_EN_BIT) &&
+        (MCPWM0_IF0 & MCPWM0_IF0_T0_IF_BIT) && m4_up_off_window() &&
+        GPIO_ReadInputDataBit(GPIO2, GPIO_Pin_12)!=0u) {
+        MCPWM0_PRT=PRT_UNLOCK;
+        MCPWM0_EIF=FAIL1_FLAG;
+        __DSB();
+        result=PROTECTION_FAULT;
+        if (!(MCPWM0_EIF & flags) && LksProtection_P0ReadRaw()==0u &&
+            GPIO_ReadInputDataBit(GPIO2, GPIO_Pin_12)!=0u && m4_up_off_window()) {
+            MCPWM0_FAIL012 |= MCPWM0_FAIL012_MOE_BIT;
+            __DSB();
+            if ((MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT) &&
+                !(MCPWM0_EIF & flags) && LksProtection_P0ReadRaw()==0u)
+                result=PROTECTION_OK;
+            else
+                MCPWM0_FAIL012 &= ~MCPWM0_FAIL012_MOE_BIT;
+        }
+        MCPWM0_PRT=PRT_LOCK;
+    }
+    LksProtection_ExitCritical(key);
+    return result;
+}
+#endif
