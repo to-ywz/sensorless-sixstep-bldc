@@ -26,11 +26,7 @@
  * exclusive, then invert N at the pad for LKS560's active-low LIN.
  * Bench: CH0=0x05 -> UP PWM (~24%), UN high. CH_DEF bypasses inversion.
  */
-#define IO_SOFTWARE_PAIR       (MCPWM0_IO01_CH0_NS_BIT | MCPWM0_IO01_CH0_PS_BIT)
-#define IO_DRIVER_N_INVERT     MCPWM0_IO01_CH0_NP_BIT
-#define IO_PAIR_OFF            (IO_SOFTWARE_PAIR | IO_DRIVER_N_INVERT)
-#define IO_HIGH_SIDE_PWM       (MCPWM0_IO01_CH0_NS_BIT | IO_DRIVER_N_INVERT)
-#define IO_LOW_SIDE_ON         (IO_PAIR_OFF | MCPWM0_IO01_CH0_SCTRLN_BIT)
+#include "lks_motor_pwm.h"
 #define UPDATE_CH012_THRESHOLDS (MCPWM0_UPDATE_TH00_UPDATE_BIT | \
                                 MCPWM0_UPDATE_TH01_UPDATE_BIT | \
                                 MCPWM0_UPDATE_TH10_UPDATE_BIT | \

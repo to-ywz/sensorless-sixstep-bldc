@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+
+- 2026-11-30：M5 新增 Motor Debug 正式入口、连续载波下的关闭态换相、同步采样及 UART 诊断。M4 隔离专项结束；功率试验待硬件门槛与总控批准。
+
 ### DEBUG-01 UART / JustFloat（2026-11-27）
 
 - M3 Bench 可选启用 UART0 诊断，提供非阻塞整帧发送、16 通道 JustFloat-M3/1 和只读文本命令。默认通信 115200、8N1、20 Hz。

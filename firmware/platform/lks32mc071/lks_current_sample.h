@@ -32,6 +32,7 @@ extern volatile LksCurrentDebug g_m3_adc_debug;
 
 LksCurrentPwmEvent lks_current_pwm_event(void);
 void lks_current_clear_pwm_events(void);
+void lks_current_ack_pwm_event(LksCurrentPwmEvent event);
 void lks_current_cancel(LksCurrentSampler *sampler);
 /* Caller holds PWM outputs off. Sector selects the shunt via the six-step map.
  * Static frames use pwm_cycle = 0 because software triggers the conversion.
@@ -56,5 +57,10 @@ bool lks_current_arm(LksCurrentSampler *sampler, uint32_t cycle, uint8_t sector,
  */
 bool lks_current_finish(LksCurrentSampler *sampler, uint32_t now_cycle,
                         bool before_next_compare, CurrentSampleFrame *frame);
+
+/* Exclusive ADC0 ownership for foreground analog controls. Initialize only
+ * when PWM synchronous sampling has no owner. Clock must already be running. */
+void lks_knob_init(void);
+bool lks_knob_read(uint16_t *position);
 
 #endif

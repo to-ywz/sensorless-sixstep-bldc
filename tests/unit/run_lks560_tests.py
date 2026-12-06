@@ -47,6 +47,9 @@ cases = [
       model+'/sixstep_table.c'] +
      [bench+'/test_mcpwm_'+name+'.c' for name in ['single', 'complementary', 'three_pair']]),
 ]
+cases.append(('motor', ['tests/unit/lks560_fakes', board, platform, model],
+              ['tests/unit/test_motor_runtime.c','tests/unit/protection_fake_platform.c',
+               protection+'/protection_manager.c',model+'/sixstep_table.c']))
 diagnostic = 'firmware/application/diagnostic'
 diagnostic_sources = [platform+'/lks_uart.c'] + [
     diagnostic+'/'+name for name in ('diagnostic.c', 'protocol_justfloat.c', 'protocol_text.c')]

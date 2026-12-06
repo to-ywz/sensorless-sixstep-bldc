@@ -1,4 +1,4 @@
-#ifdef BENCH_DEBUG_UART
+#if defined(BENCH_DEBUG_UART) || defined(MOTOR_DEBUG)
 #include "lks_uart.h"
 #include "lks32mc07x_lib.h"
 #include "../../board/lks_evb_mvpowpre/board_uart.h"

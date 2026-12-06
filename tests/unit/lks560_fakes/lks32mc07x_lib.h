@@ -20,6 +20,7 @@ typedef uint32_t FuncState;
 #define GPIO_Mode_IN 0u
 #define GPIO_Mode_OUT 1u
 #define GPIO_PuPd_NOPULL 0u
+#define GPIO_PuPd_UP 1u
 #define SYS_Module_GPIO 1u
 #define SYS_MCLK_48M_RC 48u
 #define __NOP() ((void)0)

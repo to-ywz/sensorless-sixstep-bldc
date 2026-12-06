@@ -81,6 +81,7 @@ void board_heartbeat_toggle(void)
 
 
 /* P0 diagnostic stimulus on the detached core board's P0.0 header. */
+#ifndef MOTOR_DEBUG
 void board_p0_stimulus_init(void)
 {
     GPIO_InitTypeDef gpio;
@@ -97,3 +98,5 @@ void board_p0_stimulus_set(uint32_t high)
     if (high == 1u) GPIO_SetBits(GPIO0, GPIO_Pin_0);
     else GPIO_ResetBits(GPIO0, GPIO_Pin_0);
 }
+
+#endif

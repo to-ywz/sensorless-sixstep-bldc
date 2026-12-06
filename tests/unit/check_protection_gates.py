@@ -29,7 +29,7 @@ def function(text, name):
 def default_source(text):
     # Project sources use flat, explicit experiment guards.
     # Reject unfamiliar directives instead of silently dropping source.
-    parts = re.split(r"^\s*#ifdef (?:M2_P1_DYNAMIC|M4_EXTERNAL_OC_BASELINE)[ \t]*$\n", text, flags=re.M)
+    parts = re.split(r"^\s*#ifdef (?:M2_P1_DYNAMIC|M4_EXTERNAL_OC_BASELINE|MOTOR_DEBUG)[ \t]*$\n", text, flags=re.M)
     result = parts[0]
     for part in parts[1:]:
         branch, end, tail = part.partition("#endif")
@@ -86,6 +86,31 @@ def check(root):
     for name in ('raw', 'hardware_fail', 'latch', 'clear_run'):
         assert f'bench_cmp_fail_report.{name}=BENCH_BLOCKED;' in bench
     assert 'Protection_RequestRun(' not in bench
+    # Keil merges file lists across targets. A missing file entry is insufficient.
+    import xml.etree.ElementTree as ET
+    project = ET.parse(root / 'firmware/projects/keil/lks32mc071/LK_StdPeriph.uvprojx')
+    for target in project.findall('.//Targets/Target'):
+        name = target.findtext('TargetName')
+        motor = name in ('Motor Debug', 'U CMP Isolated', 'VGS Isolated')
+        files = [f.findtext('FilePath') for f in target.findall('Groups/Group/Files/File')
+                 if f.findtext('FileOption/CommonProperty/IncludeInBuild') != '0']
+        assert any('motor_runtime.c' in f for f in files) == motor
+        if motor:
+            assert all('bench' not in f.lower() for f in files)
+            defines = {
+                'Motor Debug': 'MOTOR_DEBUG',
+                'U CMP Isolated': 'MOTOR_DEBUG,MOTOR_U_CMP_DIAG',
+                'VGS Isolated': 'MOTOR_DEBUG,MOTOR_U_CMP_DIAG,MOTOR_VGS_DIAG',
+            }[name]
+            assert target.findtext('.//Cads/VariousControls/Define') == defines
+    runtime = without_comments((root / 'firmware/application/motor_runtime.c').read_text())
+    assert 'MCPWM0_FAIL012' not in runtime
+    platform_source = without_comments(platform.read_text(encoding='utf-8'))
+    stage = function(platform_source, 'lks_motor_pwm_stage')
+    forbidden_write = r'\bMCPWM0_(?:CNT0|TCLK|FAIL012)\s*(?:[|&^+\-]?=(?!=)|\+\+|--)'
+    for example in ('MCPWM0_FAIL012 |= 1;', 'MCPWM0_FAIL012=1;', 'MCPWM0_CNT0 = 0;'):
+        assert re.search(forbidden_write, example), example
+    assert not re.search(forbidden_write, stage)
     print('PASS: blocked platform SOURCE guard (not hardware): '
           'config/raw/hardware qualification=0, FAIL1_EN default=0, '
           'RUN/MOE/CLEAR blocked; P0-P4 not executed', flush=True)

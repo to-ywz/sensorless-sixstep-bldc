@@ -1,6 +1,12 @@
 #include "lks_current_sample.h"
 #include "lks32mc07x_lib.h"
+#ifdef MOTOR_DEBUG
+#include "../../application/motor_runtime.h"
+#define sample_clock motor_clock
+#else
 #include "bench_sixstep_output.h"
+#define sample_clock bench_sixstep_clock
+#endif
 
 #define SAMPLE_ADC_FLAGS (ADC_SF1_IF | ADC_HERR_IF | ADC_SERR_IF)
 #define ADC_CLEAR_BUS_CYCLES 20u
@@ -17,7 +23,7 @@ static bool adc_idle(void)
 static void close_trigger(LksCurrentSampler *sampler)
 {
     ADC0->TRIG = 0;
-    sampler->trigger_closed_at = bench_sixstep_clock();
+    sampler->trigger_closed_at = sample_clock();
     sampler->boundary_at_close = (MCPWM0_IF0 & MCPWM0_IF0_T0_IF_BIT) != 0u;
     sampler->trigger_closed = true;
 }
@@ -37,11 +43,11 @@ static bool clear_adc_flags(void)
 {
     uint32_t start;
     ADC_ClearIRQFlag(ADC0, SAMPLE_ADC_FLAGS);
-    start = bench_sixstep_clock();
+    start = sample_clock();
     /* The MCU071 bench uses a core-clock SysTick and undivided 48 MHz bus.
      * Wait through the ADC_IF clock-domain crossing before rearming.
      */
-    while ((uint32_t)(bench_sixstep_clock() - start) < ADC_CLEAR_BUS_CYCLES) {}
+    while ((uint32_t)(sample_clock() - start) < ADC_CLEAR_BUS_CYCLES) {}
     return adc_idle() && (ADC0->IF & SAMPLE_ADC_FLAGS) == 0u;
 }
 
@@ -75,6 +81,12 @@ LksCurrentPwmEvent lks_current_pwm_event(void)
     event.boundary = (flags & MCPWM0_IF0_T0_IF_BIT) != 0u;
     event.compare = (flags & MCPWM0_IF0_TMR0_IF_BIT) != 0u;
     return event;
+}
+
+void lks_current_ack_pwm_event(LksCurrentPwmEvent event)
+{
+    MCPWM0_IF0=(event.boundary ? MCPWM0_IF0_T0_IF_BIT : 0u) |
+               (event.compare ? MCPWM0_IF0_TMR0_IF_BIT : 0u);
 }
 
 void lks_current_clear_pwm_events(void)
@@ -197,8 +209,8 @@ bool lks_current_sample_stopped(LksCurrentSampler *sampler, uint8_t sector,
         return false;
     }
 
-    start = bench_sixstep_clock();
-    while ((uint32_t)(bench_sixstep_clock() - start) < ADC_STATIC_TIMEOUT_TICKS) {
+    start = sample_clock();
+    while ((uint32_t)(sample_clock() - start) < ADC_STATIC_TIMEOUT_TICKS) {
         if (lks_current_close_if_ready(sampler)) {
             ready = true;
             break;
@@ -206,3 +218,42 @@ bool lks_current_sample_stopped(LksCurrentSampler *sampler, uint8_t sector,
     }
     return lks_current_finish(sampler, 0, ready, frame);
 }
+
+#ifdef MOTOR_U_CMP_DIAG
+void lks_knob_init(void)
+{
+    GPIO_InitTypeDef gpio;
+    ADC_InitTypeDef adc={0};
+    GPIO_StructInit(&gpio);
+    gpio.GPIO_Pin=GPIO_Pin_5;
+    gpio.GPIO_Mode=GPIO_Mode_ANA;
+    GPIO_PinAFConfig(GPIO0,GPIO_PinSource_5,AF0_GPIO);
+    GPIO_Init(GPIO0,&gpio);
+    ADC_StructInit(&adc);
+    ADC_Init(ADC0,&adc);
+    ADC0->TRIG=0;
+}
+
+bool lks_knob_read(uint16_t *position)
+{
+    uint32_t start;
+    int16_t raw;
+    if (!position || !clear_adc_flags()) return false;
+    ADC_CHN_GAIN_CFG(ADC0,CHN0,ADC_CHANNEL_9,ADC_GAIN3V6);
+    ADC_SoftTrgEN(ADC0,ENABLE);
+    start=sample_clock();
+    while (!(ADC0->IF & ADC_SF1_IF) || !adc_idle()) {
+        if ((ADC0->IF & (ADC_HERR_IF | ADC_SERR_IF)) ||
+            sample_clock()-start>=ADC_STATIC_TIMEOUT_TICKS) {
+            ADC0->TRIG=0;
+            ADC0->CFG |= ADCx_CFG_FSM_RS_BIT;
+            return false;
+        }
+    }
+    ADC0->TRIG=0;
+    if (ADC0->IF & (ADC_HERR_IF | ADC_SERR_IF)) return false;
+    raw=current_decode_adc((uint16_t)ADC_GetConversionValue(ADC0,DAT0),false);
+    *position=raw>0 ? (uint16_t)raw : 0u;
+    return true;
+}
+#endif

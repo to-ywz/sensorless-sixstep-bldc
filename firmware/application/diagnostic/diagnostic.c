@@ -1,8 +1,12 @@
 #include "diagnostic.h"
-#ifdef BENCH_DEBUG_UART
+#if defined(BENCH_DEBUG_UART) || defined(MOTOR_DEBUG)
 #include "protocol_text.h"
 #include "../../platform/lks32mc071/lks_uart.h"
 #include <string.h>
+#ifdef MOTOR_DEBUG
+#include "../motor_runtime.h"
+#include "../protection/protection_manager.h"
+#endif
 
 enum { TEXT_CAPACITY = 32, NO_SWITCH = 0, TO_TEXT, TO_JUSTFLOAT };
 static DiagnosticSource source;
@@ -63,10 +67,20 @@ static void command(void)
         reply("HELP VERSION STATUS SAMPLE STATS STREAM RATE LOG MODE\r\n");
         break;
     case DIAG_VERSION:
+#ifdef MOTOR_DEBUG
+        reply("V0.2 Motor Debug M5/2 JustFloat-M3/1\r\n");
+#else
         reply("V0.2 DEBUG-01 JustFloat-M3/1\r\n");
+#endif
         break;
     case DIAG_STATUS:
         if (text) {
+#ifdef MOTOR_DEBUG
+            ProtectionSnapshot hw;
+            LksProtection_Read(&hw);
+            reply_fields("MOTOR state,carrier,reply,sector ",motor_state(),
+                         hw.mcpwm_readable && (hw.tclk & 0x40u),motor_reply,motor_applied_sector);
+#endif
             source(&state);
             reply_fields("STATUS running,current,count,faults ",
                                  state.running, state.frame_current,
