@@ -47,7 +47,14 @@ static bool clear_adc_flags(void)
     /* The MCU071 bench uses a core-clock SysTick and undivided 48 MHz bus.
      * Wait through the ADC_IF clock-domain crossing before rearming.
      */
+#ifdef MOTOR_M5_RELEASE
+    unsigned attempts=64u;
+    while ((uint32_t)(sample_clock()-start)<ADC_CLEAR_BUS_CYCLES) {
+        if (--attempts==0u) return false;
+    }
+#else
     while ((uint32_t)(sample_clock() - start) < ADC_CLEAR_BUS_CYCLES) {}
+#endif
     return adc_idle() && (ADC0->IF & SAMPLE_ADC_FLAGS) == 0u;
 }
 

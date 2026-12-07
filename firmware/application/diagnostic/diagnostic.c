@@ -1,3 +1,7 @@
+/**
+ * @file diagnostic.c
+ * @brief Nonblocking UART text commands and coherent JustFloat snapshots.
+ */
 #include "diagnostic.h"
 #if defined(BENCH_DEBUG_UART) || defined(MOTOR_DEBUG)
 #include "protocol_text.h"
@@ -16,6 +20,10 @@ static char line[TEXT_CAPACITY];
 static unsigned used, stage, mode_switch, log_level;
 static uint32_t clock_hz, interval, last, sequence, rejected;
 static bool text, streaming, discard, receive_turn, previous_running;
+#ifdef MOTOR_M5_RELEASE
+enum { GROUP_BASIC, GROUP_CURRENT, GROUP_STARTUP };
+static unsigned group;
+#endif
 
 static void reply(const char *message)
 {
@@ -48,6 +56,9 @@ void diagnostic_init(DiagnosticSource read_source, uint32_t ticks_per_second)
     used = stage = mode_switch = 0;
     last = sequence = rejected = 0;
     log_level = 2;
+#ifdef MOTOR_M5_RELEASE
+    group=GROUP_BASIC;
+#endif
 }
 
 static void reply_fields(const char *label, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
@@ -62,12 +73,29 @@ static void command(void)
     DiagnosticSnapshot state;
     LksUartStats stats;
     unsigned rate;
+#ifdef MOTOR_M5_RELEASE
+    if (!strncmp(line,"GROUP ",6u)) {
+        if (!text) return;
+        if (!strcmp(line+6,"BASIC")) group=GROUP_BASIC;
+        else if (!strcmp(line+6,"CURRENT")) group=GROUP_CURRENT;
+        else if (!strcmp(line+6,"STARTUP")) group=GROUP_STARTUP;
+        else { reply("ERR GROUP\r\n"); return; }
+        stage=0u;
+        reply("OK GROUP\r\n");
+        return;
+    }
+#endif
     switch (protocol_text_parse(line, &rate)) {
     case DIAG_HELP:
         reply("HELP VERSION STATUS SAMPLE STATS STREAM RATE LOG MODE\r\n");
+#ifdef MOTOR_M5_RELEASE
+        reply("GROUP BASIC | CURRENT | STARTUP\r\n");
+#endif
         break;
     case DIAG_VERSION:
-#ifdef MOTOR_DEBUG
+#if defined(MOTOR_M5_RELEASE)
+        reply("V0.2.0-rc1 M5 JustFloat-M5/1\r\n");
+#elif defined(MOTOR_DEBUG)
         reply("V0.2 Motor Debug M5/2 JustFloat-M3/1\r\n");
 #else
         reply("V0.2 DEBUG-01 JustFloat-M3/1\r\n");
@@ -78,8 +106,18 @@ static void command(void)
 #ifdef MOTOR_DEBUG
             ProtectionSnapshot hw;
             LksProtection_Read(&hw);
+#ifdef MOTOR_M5_RELEASE
+            ProtectionFaultInfo fault;
+            Protection_GetFaultInfo(&fault);
+            reply_fields("MOTOR state,carrier,MOE,sector ",motor_state(),
+                         hw.mcpwm_readable && (hw.tclk & 0x40u),hw.moe,motor_applied_sector);
+            reply_fields("FAULT latched,reason,EIF,RAW ",fault.latched,fault.reason,
+                         fault.first_fault.eif,
+                         fault.first_fault.raw_valid ? fault.first_fault.raw : 2u);
+#else
             reply_fields("MOTOR state,carrier,reply,sector ",motor_state(),
                          hw.mcpwm_readable && (hw.tclk & 0x40u),motor_reply,motor_applied_sector);
+#endif
 #endif
             source(&state);
             reply_fields("STATUS running,current,count,faults ",
@@ -205,7 +243,41 @@ void diagnostic_poll(uint32_t ticks)
             stage = 1;
         }
     } else if (stage <= JUSTFLOAT_CHANNELS) {
+#ifdef MOTOR_M5_RELEASE
+        unsigned channel=stage-1u;
+        uint8_t *out=&frame[channel*4u];
+        if (channel==14u) justfloat_store(out,(float)group);
+        else if (group==GROUP_CURRENT && channel==12u) {
+            /* Three status nibbles preserve all phases alongside group ID. */
+            uint32_t statuses=0u;
+            for (unsigned phase=0u; phase<3u; ++phase) {
+                CurrentSampleStatus status=snapshot.sample_count ?
+                    snapshot.frame.phase[phase].status : CURRENT_MISSING;
+                statuses|=((uint32_t)status & 15u)<<(4u*phase);
+            }
+            justfloat_store(out,(float)statuses);
+        } else if (group==GROUP_CURRENT && channel==13u) {
+            justfloat_store(out,(float)(snapshot.frame.calibration_version & 0xffffffu));
+        } else if (channel==15u || group==GROUP_CURRENT)
+            justfloat_channel(out,&snapshot,channel,sequence);
+        else {
+            float value=0.0f;
+            switch (channel) {
+            case 0: value=(float)snapshot.motor_state; break;
+            case 1: value=(float)snapshot.applied_sector; break;
+            case 2: value=(float)(snapshot.frame.pwm_cycle & 0xffffffu); break;
+            case 3: value=(float)snapshot.frame_current; break;
+            case 4: value=(float)(snapshot.sample_count & 0xffffffu); break;
+            case 5: value=(float)(snapshot.timing_faults & 0xffffffu); break;
+            case 6: value=(float)snapshot.running; break;
+            case 7: value=-1.0f; break;
+            default: break;
+            }
+            justfloat_store(out,value);
+        }
+#else
         justfloat_channel(&frame[(stage - 1u) * 4u], &snapshot, stage - 1u, sequence);
+#endif
         ++stage;
     } else {
         source(&latest);

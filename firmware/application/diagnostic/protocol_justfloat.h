@@ -11,6 +11,10 @@ typedef struct {
     uint32_t frame_epoch; /* Internal invalidation generation, omitted from wire format. */
     bool running;
     bool frame_current;
+#ifdef MOTOR_M5_RELEASE
+    uint8_t motor_state;
+    uint8_t applied_sector;
+#endif
 } DiagnosticSnapshot;
 
 void justfloat_channel(uint8_t bytes[4], const DiagnosticSnapshot *snapshot,

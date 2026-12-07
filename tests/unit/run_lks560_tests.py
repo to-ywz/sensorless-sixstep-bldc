@@ -47,6 +47,7 @@ cases = [
       model+'/sixstep_table.c'] +
      [bench+'/test_mcpwm_'+name+'.c' for name in ['single', 'complementary', 'three_pair']]),
 ]
+cases.append(('schedule', [], ['tests/unit/test_fixed_schedule.c']))
 cases.append(('motor', ['tests/unit/lks560_fakes', board, platform, model],
               ['tests/unit/test_motor_runtime.c','tests/unit/protection_fake_platform.c',
                protection+'/protection_manager.c',model+'/sixstep_table.c']))
