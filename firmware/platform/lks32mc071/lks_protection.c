@@ -347,6 +347,24 @@ ProtectionResult LksProtection_M4RetryUpAtT0(void)
 }
 #endif
 
+#ifdef MOTOR_M5_RELEASE
+bool lks_motor_pwm_boundary_irq(bool enable)
+{
+    uint32_t key=LksProtection_EnterCritical();
+    uint32_t expected=enable ? MCPWM0_IE0_T0_IE_BIT : 0u;
+    bool matches=false;
+    if (SYS_CLK_FEN & SYS_Module_MCPWM0) {
+        MCPWM0_PRT=PRT_UNLOCK;
+        MCPWM0_IE0=(MCPWM0_IE0 & ~MCPWM0_IE0_T0_IE_BIT) | expected;
+        MCPWM0_PRT=PRT_LOCK;
+        __DSB();
+        matches=(MCPWM0_IE0 & MCPWM0_IE0_T0_IE_BIT)==expected;
+    }
+    LksProtection_ExitCritical(key);
+    return matches;
+}
+#endif
+
 #ifdef MOTOR_DEBUG
 #include "lks_motor_pwm.h"
 #include "../../motor/commutation/sixstep_table.h"

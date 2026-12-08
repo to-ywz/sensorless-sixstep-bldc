@@ -151,6 +151,22 @@ FakeSysTick *fake_systick(void);
 #define SysTick (fake_systick())
 #define SysTick_CTRL_CLKSOURCE_Msk 4u
 #define SysTick_CTRL_ENABLE_Msk 1u
+#ifdef MOTOR_M5_RELEASE
+typedef struct { uint32_t IE, IF; } FakeAdc;
+extern uint32_t MCPWM0_IF0;
+extern FakeAdc fake_adc;
+#define ADC0 (&fake_adc)
+#define ADC_SF1_IE 1u
+#define ADC_HERR_IE 2u
+#define ADC_SERR_IE 4u
+#define MCPWM0_IE0_T0_IE_BIT 1u
+extern uint32_t MCPWM0_IE0;
+enum { MCPWM0_IRQn, ADC0_IRQn };
+static inline void NVIC_SetPriority(int irq,unsigned priority) {(void)irq;(void)priority;}
+static inline void NVIC_DisableIRQ(int irq) {(void)irq;}
+static inline void NVIC_EnableIRQ(int irq) {(void)irq;}
+static inline void NVIC_ClearPendingIRQ(int irq) {(void)irq;}
+#endif
 extern uint32_t MCPWM0_PRT,MCPWM0_TCLK,MCPWM0_IO01,MCPWM0_IO23;
 extern uint32_t MCPWM0_TH00,MCPWM0_TH01,MCPWM0_TH10,MCPWM0_TH11,MCPWM0_TH20,MCPWM0_TH21;
 extern uint32_t MCPWM0_CNT0,MCPWM0_UPDATE,MCPWM0_FAIL012;

@@ -30,6 +30,32 @@ bool motor_request_clear(void);
 /** Return the foreground-owned motor state. */
 MotorState motor_state(void);
 #ifdef MOTOR_M5_RELEASE
+/** Apply a complete limit set while disarmed. Zero defaults block START.
+ *  Alignment uses motor_request_sector and motor_request_start on the foreground owner.
+ */
+bool motor_configure(const MotorParameters *parameters);
+/** Copy the first stop reason and its detail for the current session. */
+void motor_stop_status(uint32_t *reason, uint32_t *detail);
+typedef struct {
+    uint32_t pwm_count, adc_count;
+    uint32_t pwm_max_ticks, adc_max_ticks, poll_max_ticks;
+} MotorIrqStats;
+/** Snapshot interrupt counts, worst handler durations and foreground gap. */
+MotorIrqStats motor_irq_stats(void);
+typedef struct {
+    uint32_t valid, interval_ticks;
+    uint32_t pwm_count, adc_count, pwm_ticks, adc_ticks;
+    uint32_t schedule_ticks, diagnostic_ticks, pwm_flags, adc_flags;
+} MotorOverrun;
+/** Copy the first scheduler overrun before recovery clears the record. */
+MotorOverrun motor_overrun_status(void);
+typedef struct {
+    uint32_t reason, cycle, adc_flags, pwm_flags;
+    int32_t tick;
+    uint32_t stage_cycle;
+} MotorSampleFault;
+/** Copy the last rejected sampling window for UART diagnostics. */
+MotorSampleFault motor_sample_fault(void);
 /** PWM T0 IRQ and ADC0 IRQ hooks. Both execute at the same priority. */
 void motor_pwm_irq(void);
 void motor_adc_irq(void);

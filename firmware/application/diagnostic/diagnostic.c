@@ -51,8 +51,14 @@ void diagnostic_init(DiagnosticSource read_source, uint32_t ticks_per_second)
     source = read_source;
     clock_hz = ticks_per_second;
     interval = clock_hz / 20u;
+#ifdef MOTOR_M5_RELEASE
+    text = true;
+    streaming = false;
+#else
+    text = false;
     streaming = true;
-    text = discard = receive_turn = previous_running = false;
+#endif
+    discard = receive_turn = previous_running = false;
     used = stage = mode_switch = 0;
     last = sequence = rejected = 0;
     log_level = 2;
@@ -68,12 +74,86 @@ static void reply_fields(const char *label, uint32_t a, uint32_t b, uint32_t c, 
     (void)lks_uart_send(bytes, length);
 }
 
+#ifdef MOTOR_M5_RELEASE
+/** Parse exactly count nonnegative decimal values with bounded accumulation. */
+static bool arguments(const char *cursor, uint32_t values[], unsigned count)
+{
+    for (unsigned i=0; i<count; ++i) {
+        if (*cursor++!=' ' || *cursor<'0' || *cursor>'9') return false;
+        uint32_t value=0u;
+        do {
+            unsigned digit=(unsigned)(*cursor++-'0');
+            if (value>(UINT32_MAX-digit)/10u) return false;
+            value=value*10u+digit;
+        } while (*cursor>='0' && *cursor<='9');
+        values[i]=value;
+    }
+    return *cursor=='\0';
+}
+
+static bool motor_control(void)
+{
+    bool accepted;
+    uint32_t values[4];
+    if (!text) return false;
+    if (!strcmp(line,"SAMPLEWHY")) {
+        MotorSampleFault fault=motor_sample_fault();
+        reply_fields("SAMPLEWHY reason,cycle,tick,stage ",fault.reason,fault.cycle,
+                     (uint32_t)fault.tick,fault.stage_cycle);
+        reply_fields("SAMPLEWHY ADCIF,PWMIF,0,0 ",fault.adc_flags,fault.pwm_flags,0u,0u);
+        return true;
+    }
+    if (!strcmp(line,"RTSTOP")) {
+        MotorOverrun stop=motor_overrun_status();
+        reply_fields("RTSTOP valid,gap,pwm,adc ",stop.valid,stop.interval_ticks,stop.pwm_count,stop.adc_count);
+        reply_fields("RTSTOP pwm,adc,sched,uart ",stop.pwm_ticks,stop.adc_ticks,
+                     stop.schedule_ticks,stop.diagnostic_ticks);
+        reply_fields("RTSTOP PWMIF,ADCIF,0,0 ",stop.pwm_flags,stop.adc_flags,0u,0u);
+        return true;
+    }
+    if (!strcmp(line,"RTSTATS")) {
+        MotorIrqStats stats=motor_irq_stats();
+        reply_fields("RT pwm,adc,poll,maxPWM ",stats.pwm_count,stats.adc_count,
+                     stats.poll_max_ticks,stats.pwm_max_ticks);
+        reply_fields("RT maxADC,0,0,0 ",stats.adc_max_ticks,0u,0u,0u);
+        return true;
+    }
+    if (!strcmp(line,"STOPWHY")) {
+        uint32_t reason, detail;
+        motor_stop_status(&reason,&detail);
+        reply_fields("STOP reason,detail,0,0 ",reason,detail,0u,0u);
+        return true;
+    }
+    if (!strcmp(line,"STOP")) {
+        motor_request_stop();
+        accepted=motor_state()==MOTOR_STOP;
+    } else if (!strcmp(line,"START")) accepted=motor_request_start();
+    else if (!strcmp(line,"IDLE")) accepted=motor_state()==MOTOR_STOP && motor_request_clear();
+    else if (!strcmp(line,"CLEAR")) accepted=motor_state()==MOTOR_FAULT && motor_request_clear();
+    else if (!strncmp(line,"PWM ",4u)) {
+        accepted=arguments(line+3,values,2u) && values[0]<6u && values[1]<=1000u &&
+                 motor_request_sector((uint8_t)values[0],(uint16_t)values[1]);
+    } else if (!strncmp(line,"LIMITS ",7u)) {
+        accepted=false;
+        if (arguments(line+6,values,4u) && values[0]<=255u && values[1]<=1000u &&
+            clock_hz>=1000u && values[3]<=0x7fffffffu/(clock_hz/1000u)) {
+            MotorParameters limits={(uint8_t)values[0],(uint16_t)values[1],values[2],
+                                    values[3]*(clock_hz/1000u)};
+            accepted=motor_configure(&limits);
+        }
+    } else return false;
+    reply(accepted ? "OK\r\n" : "ERR MOTOR\r\n");
+    return true;
+}
+#endif
+
 static void command(void)
 {
     DiagnosticSnapshot state;
     LksUartStats stats;
     unsigned rate;
 #ifdef MOTOR_M5_RELEASE
+    if (motor_control()) return;
     if (!strncmp(line,"GROUP ",6u)) {
         if (!text) return;
         if (!strcmp(line+6,"BASIC")) group=GROUP_BASIC;
@@ -90,11 +170,13 @@ static void command(void)
         reply("HELP VERSION STATUS SAMPLE STATS STREAM RATE LOG MODE\r\n");
 #ifdef MOTOR_M5_RELEASE
         reply("GROUP BASIC | CURRENT | STARTUP\r\n");
+        reply("START | STOP | STOPWHY | IDLE | CLEAR | PWM sector duty_permille\r\n");
+        reply("LIMITS pole_pairs duty_permille current_mA timeout_ms\r\n");
 #endif
         break;
     case DIAG_VERSION:
 #if defined(MOTOR_M5_RELEASE)
-        reply("V0.2.0-rc1 M5 JustFloat-M5/1\r\n");
+        reply("V0.2.0-rc1 M5 JustFloat-M5/1 runtime12\r\n");
 #elif defined(MOTOR_DEBUG)
         reply("V0.2 Motor Debug M5/2 JustFloat-M3/1\r\n");
 #else
@@ -160,6 +242,9 @@ static void command(void)
             mode_switch = TO_TEXT;
             stage = 0;
         }
+#ifdef MOTOR_M5_RELEASE
+        else reply("OK TEXT\r\n");
+#endif
         break;
     case DIAG_MODE_JUSTFLOAT:
         if (text) {

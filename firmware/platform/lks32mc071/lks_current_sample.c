@@ -41,18 +41,16 @@ bool lks_current_close_if_ready(LksCurrentSampler *sampler)
 
 static bool clear_adc_flags(void)
 {
-    uint32_t start;
     ADC_ClearIRQFlag(ADC0, SAMPLE_ADC_FLAGS);
-    start = sample_clock();
-    /* The MCU071 bench uses a core-clock SysTick and undivided 48 MHz bus.
-     * Wait through the ADC_IF clock-domain crossing before rearming.
-     */
+    /* Allow the write-one-to-clear operation to cross the ADC clock domain. */
 #ifdef MOTOR_M5_RELEASE
+    uint32_t start=SysTick->VAL;
     unsigned attempts=64u;
-    while ((uint32_t)(sample_clock()-start)<ADC_CLEAR_BUS_CYCLES) {
+    while (((start-SysTick->VAL)&0xffffffu)<ADC_CLEAR_BUS_CYCLES) {
         if (--attempts==0u) return false;
     }
 #else
+    uint32_t start=sample_clock();
     while ((uint32_t)(sample_clock() - start) < ADC_CLEAR_BUS_CYCLES) {}
 #endif
     return adc_idle() && (ADC0->IF & SAMPLE_ADC_FLAGS) == 0u;
@@ -139,7 +137,14 @@ static bool arm_sample(LksCurrentSampler *sampler, uint32_t cycle, uint8_t secto
     }
     for (phase = 0; phase < CURRENT_PHASES; ++phase) {
         if (sampler->trigger.phase_mask & (1u << phase)) {
-            if (!adc_idle() || !clear_adc_flags()) {
+#ifdef MOTOR_M5_RELEASE
+            /* Finish or recovery already requested the clear. Rearm only after
+             * fresh readback confirms idle and no stale completion or error. */
+            bool ready=adc_idle() && (ADC0->IF & SAMPLE_ADC_FLAGS)==0u;
+#else
+            bool ready=adc_idle() && clear_adc_flags();
+#endif
+            if (!ready) {
                 sampler->pending = false;
                 sampler->needs_idle_init = true;
                 return false;

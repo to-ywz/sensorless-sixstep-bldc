@@ -10,6 +10,18 @@ static FakeSysTick clock_regs;
 static bool start_high=true, stop_high=true, complete;
 static LksCurrentPwmEvent event;
 static unsigned stages;
+#ifdef MOTOR_M5_RELEASE
+FakeAdc fake_adc;
+uint32_t MCPWM0_IE0, MCPWM0_IF0;
+static bool irq_reject;
+bool lks_motor_pwm_boundary_irq(bool enable)
+{
+    if (irq_reject) return false;
+    MCPWM0_IE0=enable ? MCPWM0_IE0_T0_IE_BIT : 0u;
+    return true;
+}
+static bool invalid_sample;
+#endif
 FakeSysTick *fake_systick(void) { return &clock_regs; }
 uint32_t GPIO_ReadInputDataBit(uint32_t port,uint32_t pin)
 {
@@ -61,9 +73,130 @@ bool lks_current_finish(LksCurrentSampler *s,uint32_t n,bool timely,CurrentSampl
     complete=false;
     frame->pwm_cycle=n;
     frame->sector=s->trigger.sector;
-    frame->valid_mask=frame->raw_mask=timely ? 1u : 0u;
+    frame->raw_mask=timely ? 7u : 0u;
+    frame->valid_mask=frame->raw_mask;
+#ifdef MOTOR_M5_RELEASE
+    if (invalid_sample) frame->valid_mask=0u;
+#endif
     return true;
 }
+#ifdef MOTOR_M5_RELEASE
+static void pwm_boundary(void)
+{
+    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+    event=(LksCurrentPwmEvent){.tick=-2000,.boundary=true};
+    motor_pwm_irq();
+}
+
+static void adc_complete(void)
+{
+    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+    event=(LksCurrentPwmEvent){.tick=20};
+    complete=true;
+    motor_adc_irq();
+    assert(fake_adc.IE==0u);
+}
+
+static void stage_boundary(void)
+{
+    pwm_boundary();
+    assert(!pending && !sampler.pending && fake_adc.IE==0u);
+    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+    pwm_boundary();
+}
+
+int main(void)
+{
+    const MotorParameters limits={1u,300u,200u,192000u};
+    DiagnosticSnapshot observed;
+    Fake_Qualified();
+    Cbc_Init(&cbc,3u);
+    assert(Protection_Init()==PROTECTION_OK);
+    state=MOTOR_IDLE;
+    irq_reject=true;
+    assert(!start_sampling() && !realtime_enabled);
+    irq_reject=false;
+    assert(start_sampling() && motor_configure(&limits));
+    assert(motor_request_sector(0u,100u));
+    assert(!motor_request_start());
+    event=(LksCurrentPwmEvent){.tick=-2000,.boundary=true};
+    motor_adc_irq();
+    assert(event.boundary && pending && stages==0u);
+    stage_boundary();
+    assert(stages==1u && fake_adc.IE!=0u);
+    adc_complete();
+    snapshot(&observed);
+    assert(observed.frame_current && observed.frame.sector==0u && !observed.running);
+    fake.current.hardware_qualified=0u;
+    assert(!motor_request_start() && fake.enable_calls==0u);
+    fake.current.hardware_qualified=1u;
+    assert(motor_request_start() && state==MOTOR_STARTUP && fake.current.moe);
+    assert(!motor_configure(&limits) && !motor_request_sector(1u,301u));
+    assert(motor_startup_result(true) && state==MOTOR_RUN);
+    assert(motor_request_sector(1u,150u) && !fake.current.moe);
+    stage_boundary();
+    adc_complete();
+    snapshot(&observed);
+    assert(!observed.running && observed.frame.sector==1u && observed.frame_current);
+    pwm_boundary();
+    assert(fake.current.moe && fake.enable_calls==2u);
+    adc_complete();
+    assert(motor_request_sector(2u,150u) && !fake.current.moe);
+    stage_boundary();
+    adc_complete();
+    stop_high=false;
+    pwm_boundary();
+    assert(state==MOTOR_STOP && !fake.current.moe && fake.enable_calls==2u);
+    snapshot(&observed);
+    assert(!observed.frame_current && !observed.running);
+    assert(!motor_request_clear());
+    assert(fake_adc.IE==0u && MCPWM0_IE0==0u);
+    uint32_t stopped_samples=diag.sample_count;
+    stop_high=true;
+    pwm_boundary();
+    motor_adc_irq();
+    motor_poll();
+    assert(state==MOTOR_STOP && diag.sample_count==stopped_samples);
+    assert(motor_request_clear());
+    assert(state==MOTOR_IDLE && !fake.current.moe && !motor_request_start());
+    pwm_boundary();
+    adc_complete();
+    assert(diag.sample_count==stopped_samples+1u && !fake.current.moe);
+    assert(motor_request_sector(0u,100u));
+    stage_boundary();
+    invalid_sample=true;
+    adc_complete();
+    assert(!motor_request_start() && fake.enable_calls==2u);
+    invalid_sample=false;
+    pwm_boundary();
+    assert(!sampler.pending && fake_adc.IE==0u);
+    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+    pwm_boundary();
+    assert(sampler.pending && fake_adc.IE!=0u);
+    adc_complete();
+    assert(motor_request_start());
+    fake.current.eif=FAKE_FAIL1;
+    pwm_boundary();
+    adc_complete();
+    motor_state_task();
+    assert(state==MOTOR_FAULT && !fake.current.moe && !motor_request_start());
+    assert(motor_request_clear() && !fake.current.moe);
+    fixed_task_enable(&motor_tasks[0],&task_states[0],motor_clock(),true);
+    clock_regs.VAL=(clock_regs.VAL-3u*STATE_PERIOD_TICKS)&0xffffffu;
+    motor_poll();
+    assert(state==MOTOR_STOP && task_states[0].overruns==1u);
+    uint32_t reason, detail;
+    motor_stop_status(&reason,&detail);
+    assert(reason==STOP_SCHEDULER && detail==2u*STATE_PERIOD_TICKS);
+    MotorOverrun frozen=motor_overrun_status();
+    assert(frozen.valid && frozen.interval_ticks>=detail);
+    motor_poll();
+    assert(motor_overrun_status().interval_ticks==frozen.interval_ticks);
+    Fake_AssertBalanced();
+    puts("Formal motor IRQ, STOP race, fault, sample snapshot and overrun PASS");
+    return 0;
+}
+#else
 static void tick(uint32_t delta,int16_t phase,bool boundary)
 {
     clock_regs.VAL=(clock_regs.VAL-delta)&0xffffffu;
@@ -130,3 +263,5 @@ int main(void)
     puts("Motor scheduler: debounced dry stage, late boundary, sampling, timeout and STOP PASS");
     return 0;
 }
+
+#endif

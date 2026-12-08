@@ -11,4 +11,8 @@ typedef enum { MOTOR_STAGE_BLOCKED, MOTOR_STAGE_APPLIED, MOTOR_STAGE_LATE } Moto
 #define MOTOR_STAGE_LATEST (-256)
 MotorStageResult lks_motor_pwm_stage(uint8_t sector, uint16_t duty);
 bool lks_motor_pwm_start_carrier(void);
+#ifdef MOTOR_M5_RELEASE
+/** Configure and verify the protected T0 interrupt enable. */
+bool lks_motor_pwm_boundary_irq(bool enable);
+#endif
 #endif

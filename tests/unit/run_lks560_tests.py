@@ -51,6 +51,7 @@ cases.append(('schedule', [], ['tests/unit/test_fixed_schedule.c']))
 cases.append(('motor', ['tests/unit/lks560_fakes', board, platform, model],
               ['tests/unit/test_motor_runtime.c','tests/unit/protection_fake_platform.c',
                protection+'/protection_manager.c',model+'/sixstep_table.c']))
+cases.append(('motor-release', cases[-1][1], cases[-1][2]))
 diagnostic = 'firmware/application/diagnostic'
 diagnostic_sources = [platform+'/lks_uart.c'] + [
     diagnostic+'/'+name for name in ('diagnostic.c', 'protocol_justfloat.c', 'protocol_text.c')]
@@ -68,6 +69,8 @@ with tempfile.TemporaryDirectory(prefix='lks560-tests-') as temp:
         if args.outputs_only and name not in ('table', 'bench', 'lks560'):
             continue
         defines = ['-DBENCH_DEBUG_UART'] if name.startswith('uart') else []
+        if name == 'motor-release':
+            defines += ['-DMOTOR_DEBUG', '-DMOTOR_M5_RELEASE']
         if name == 'uart-3m':
             defines.append('-DBENCH_DEBUG_UART_3M_EXPERIMENTAL')
         exe = str(Path(temp)/(name+'.exe'))
