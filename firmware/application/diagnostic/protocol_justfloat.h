@@ -11,7 +11,7 @@ typedef struct {
     uint32_t frame_epoch; /* Internal invalidation generation, omitted from wire format. */
     bool running;
     bool frame_current;
-#ifdef MOTOR_M5_RELEASE
+#ifndef BENCH_DEBUG_UART
     uint8_t motor_state;
     uint8_t applied_sector;
 #endif

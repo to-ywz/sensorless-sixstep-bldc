@@ -347,7 +347,7 @@ ProtectionResult LksProtection_M4RetryUpAtT0(void)
 }
 #endif
 
-#ifdef MOTOR_M5_RELEASE
+#if defined(MOTOR_DEBUG) && !defined(MOTOR_U_CMP_DIAG)
 bool lks_motor_pwm_boundary_irq(bool enable)
 {
     uint32_t key=LksProtection_EnterCritical();

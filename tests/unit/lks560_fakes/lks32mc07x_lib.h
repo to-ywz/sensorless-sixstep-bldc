@@ -151,7 +151,7 @@ FakeSysTick *fake_systick(void);
 #define SysTick (fake_systick())
 #define SysTick_CTRL_CLKSOURCE_Msk 4u
 #define SysTick_CTRL_ENABLE_Msk 1u
-#ifdef MOTOR_M5_RELEASE
+#if defined(MOTOR_DEBUG) && !defined(MOTOR_U_CMP_DIAG)
 typedef struct { uint32_t IE, IF; } FakeAdc;
 extern uint32_t MCPWM0_IF0;
 extern FakeAdc fake_adc;

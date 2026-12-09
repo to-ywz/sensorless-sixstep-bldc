@@ -43,7 +43,7 @@ static bool clear_adc_flags(void)
 {
     ADC_ClearIRQFlag(ADC0, SAMPLE_ADC_FLAGS);
     /* Allow the write-one-to-clear operation to cross the ADC clock domain. */
-#ifdef MOTOR_M5_RELEASE
+#if defined(MOTOR_DEBUG) && !defined(MOTOR_U_CMP_DIAG)
     uint32_t start=SysTick->VAL;
     unsigned attempts=64u;
     while (((start-SysTick->VAL)&0xffffffu)<ADC_CLEAR_BUS_CYCLES) {
@@ -137,7 +137,7 @@ static bool arm_sample(LksCurrentSampler *sampler, uint32_t cycle, uint8_t secto
     }
     for (phase = 0; phase < CURRENT_PHASES; ++phase) {
         if (sampler->trigger.phase_mask & (1u << phase)) {
-#ifdef MOTOR_M5_RELEASE
+#if defined(MOTOR_DEBUG) && !defined(MOTOR_U_CMP_DIAG)
             /* Finish or recovery already requested the clear. Rearm only after
              * fresh readback confirms idle and no stale completion or error. */
             bool ready=adc_idle() && (ADC0->IF & SAMPLE_ADC_FLAGS)==0u;

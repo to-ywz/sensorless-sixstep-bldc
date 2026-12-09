@@ -402,6 +402,12 @@
               <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
             </File>
             <File>
+              <FileName>motor_main.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\application\motor_main.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
+            </File>
+            <File>
               <FileName>motor_runtime.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\motor_runtime.c</FilePath>
@@ -1138,6 +1144,12 @@
               <FileName>motor_monitor.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\motor_monitor.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
+            </File>
+            <File>
+              <FileName>motor_main.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\application\motor_main.c</FilePath>
               <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
             </File>
             <File>
@@ -1929,7 +1941,12 @@
               <FileName>motor_monitor.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\motor_monitor.c</FilePath>
-              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
+              <FileOption><CommonProperty><IncludeInBuild>1</IncludeInBuild></CommonProperty></FileOption>
+            </File>
+            <File>
+              <FileName>motor_main.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\application\motor_main.c</FilePath>
             </File>
             <File>
               <FileName>motor_runtime.c</FileName>
@@ -3079,9 +3096,16 @@
               <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
             </File>
             <File>
+              <FileName>motor_main.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\application\motor_main.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
+            </File>
+            <File>
               <FileName>motor_runtime.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\motor_runtime.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
             </File>
             <File>
               <FileName>motor_isolated.c</FileName>
@@ -3387,6 +3411,7 @@
               <FileName>diagnostic.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\diagnostic\diagnostic.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
             </File>
             <File>
               <FileName>protocol_text.c</FileName>
@@ -4175,9 +4200,16 @@
               <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
             </File>
             <File>
+              <FileName>motor_main.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\application\motor_main.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
+            </File>
+            <File>
               <FileName>motor_runtime.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\motor_runtime.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
             </File>
             <File>
               <FileName>motor_isolated.c</FileName>
@@ -4483,6 +4515,7 @@
               <FileName>diagnostic.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\diagnostic\diagnostic.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
             </File>
             <File>
               <FileName>protocol_text.c</FileName>
@@ -4825,7 +4858,7 @@
       </Groups>
     </Target>
     <Target>
-      <TargetName>M5 Release</TargetName>
+      <TargetName>Motor Control</TargetName>
       <ToolsetNumber>0x4</ToolsetNumber>
       <ToolsetName>ARM-ADS</ToolsetName>
       <pArmCC>6220000::V6.22::ARMCLANG</pArmCC>
@@ -4867,14 +4900,14 @@
             <NotGenerated>0</NotGenerated>
             <InvalidFlash>1</InvalidFlash>
           </TargetStatus>
-          <OutputDirectory>.\ObjectsM5\</OutputDirectory>
-          <OutputName>M5Release</OutputName>
+          <OutputDirectory>.\ObjectsMotorControl\</OutputDirectory>
+          <OutputName>MotorControl</OutputName>
           <CreateExecutable>1</CreateExecutable>
           <CreateLib>0</CreateLib>
           <CreateHexFile>1</CreateHexFile>
           <DebugInformation>1</DebugInformation>
           <BrowseInformation>1</BrowseInformation>
-          <ListingPath>.\ListingsM5\</ListingPath>
+          <ListingPath>.\ListingsMotorControl\</ListingPath>
           <HexFormatSelection>1</HexFormatSelection>
           <Merge32K>0</Merge32K>
           <CreateBatchFile>0</CreateBatchFile>
@@ -5157,7 +5190,7 @@
             <v6Rtti>0</v6Rtti>
             <VariousControls>
               <MiscControls></MiscControls>
-              <Define>MOTOR_DEBUG,MOTOR_M5_RELEASE</Define>
+              <Define>MOTOR_DEBUG</Define>
               <Undefine></Undefine>
               <IncludePath>.\Include;.\LKS32MC07x_Periph_Driver\Include;.\FreeMaster;.\RTT;..\..\..\board\lks_evb_mvpowpre;..\..\..\tests\bench;..\..\..\motor\commutation;..\..\..\platform\lks32mc071</IncludePath>
             </VariousControls>
@@ -5268,6 +5301,11 @@
               <FileName>motor_monitor.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\motor_monitor.c</FilePath>
+            </File>
+            <File>
+              <FileName>motor_main.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\application\motor_main.c</FilePath>
             </File>
             <File>
               <FileName>motor_runtime.c</FileName>
@@ -5980,7 +6018,7 @@
         <targetInfos>
           <targetInfo name="Linko 07x Project"/>
           <targetInfo name="Linko 07x Project_ac6"/>
-          <targetInfo name="M5 Release"/>
+          <targetInfo name="Motor Control"/>
           <targetInfo name="Motor Debug"/>
           <targetInfo name="U CMP Isolated"/>
           <targetInfo name="VGS Isolated"/>

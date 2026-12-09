@@ -5,14 +5,11 @@
  */
 #include "motor_runtime.h"
 #include "../platform/lks32mc071/lks_clock.h"
-#ifdef MOTOR_M5_RELEASE
 #include "../common/fixed_schedule.h"
 #include "motor_monitor.h"
-#endif
 #include "../platform/lks32mc071/lks_motor_pwm.h"
 #include "protection/cbc_policy.h"
 #include "lks32mc07x_lib.h"
-#include "board_init.h"
 #include "protection/protection_manager.h"
 #include "diagnostic/diagnostic.h"
 #include "../platform/lks32mc071/lks_current_sample.h"
@@ -24,11 +21,7 @@
 
 static MotorState state;
 static CbcPolicy cbc;
-#ifdef MOTOR_M5_RELEASE
 static MotorParameters parameters={1u,0u,0u,0u};
-#else
-static const MotorParameters parameters={1u,0u,0u,0u}; /* FN550-90K; limits pending */
-#endif
 const MotorParameters *motor_parameters(void) { return &parameters; }
 static DiagnosticSnapshot diag;
 static LksCurrentSampler sampler;
@@ -38,7 +31,6 @@ static uint8_t sector, requested_sector;
 static uint16_t requested_duty;
 static bool pending, adc_ready;
 static uint32_t startup_at, sample_at, queued_at;
-#ifdef MOTOR_M5_RELEASE
 enum { MOTOR_CLOCK_HZ=48000000u, STATE_PERIOD_TICKS=48000u };
 static bool realtime_enabled;
 static uint16_t applied_duty;
@@ -98,36 +90,7 @@ bool motor_configure(const MotorParameters *next)
     parameters=*next;
     return true;
 }
-#endif
 volatile uint8_t motor_applied_sector=255u;
-#ifndef MOTOR_M5_RELEASE
-/* Single foreground consumer. Watch command 1=stage, 2=STOP, 3=CLEAR, 4=START. */
-volatile uint32_t motor_command;
-volatile uint8_t motor_debug_sector;
-volatile uint16_t motor_debug_duty=100u;
-/* Write arguments and command first, publish a new sequence last. */
-volatile uint32_t motor_request_seq, motor_ack_seq;
-volatile MotorReply motor_reply;
-volatile uint32_t motor_stage_count;
-static uint32_t button_changed;
-static bool button_level, button_released;
-
-static bool test_pressed(bool released, uint32_t now)
-{
-    if (released!=button_level) {
-        button_level=released;
-        button_changed=now;
-    }
-    if (now-button_changed<960000u) return false;
-    if (released) button_released=true;
-    else if (button_released) {
-        button_released=false;
-        return true;
-    }
-    return false;
-}
-
-#endif
 
 MotorState motor_state(void) { return state; }
 
@@ -137,7 +100,6 @@ static bool stopped(void) { return GPIO_ReadInputDataBit(GPIO2,GPIO_Pin_12)==0u;
 
 void motor_request_stop(void)
 {
-#ifdef MOTOR_M5_RELEASE
     uint32_t key=LksProtection_EnterCritical();
     if (!stop_reason) stop_reason=stopped() ? STOP_INPUT : STOP_REQUEST;
     realtime_enabled=false;
@@ -147,11 +109,7 @@ void motor_request_stop(void)
         NVIC_DisableIRQ(MCPWM0_IRQn);
         (void)lks_motor_pwm_boundary_irq(false);
     }
-#endif
     ProtectionResult result=Protection_RequestStop();
-#ifndef MOTOR_M5_RELEASE
-    if (pending) motor_reply=MOTOR_CANCELLED;
-#endif
     pending=false;
     if (adc_ready) lks_current_cancel(&sampler);
     diag.frame_current=false;
@@ -159,14 +117,11 @@ void motor_request_stop(void)
     Cbc_Stop(&cbc);
     state=result==PROTECTION_OK && state!=MOTOR_FAULT ? MOTOR_STOP : MOTOR_FAULT;
     if (state==MOTOR_FAULT) Cbc_Latch(&cbc);
-#ifdef MOTOR_M5_RELEASE
     LksProtection_ExitCritical(key);
-#endif
 }
 
 bool motor_request_clear(void)
 {
-#ifdef MOTOR_M5_RELEASE
     if (stopped()) return false;
     if (state==MOTOR_STOP) {
         state=MOTOR_IDLE;
@@ -180,11 +135,9 @@ bool motor_request_clear(void)
         motor_request_stop();
         return false;
     }
-#endif
     if (state!=MOTOR_FAULT || stopped() || Protection_RequestClear()!=PROTECTION_OK) return false;
     if (!Cbc_Clear(&cbc,true)) return false;
     state=MOTOR_IDLE;
-#ifdef MOTOR_M5_RELEASE
     motor_applied_sector=255u;
     applied_duty=0;
     uint32_t key=LksProtection_EnterCritical();
@@ -195,14 +148,12 @@ bool motor_request_clear(void)
         motor_request_stop();
         return false;
     }
-#endif
     return true;
 }
 
 bool motor_request_start(void)
 {
     ProtectionSnapshot safety;
-#ifdef MOTOR_M5_RELEASE
     uint32_t key=LksProtection_EnterCritical();
     LksProtection_Read(&safety);
     bool ready=state==MOTOR_IDLE && !pending && !stopped() &&
@@ -220,31 +171,14 @@ bool motor_request_start(void)
     }
     LksProtection_ExitCritical(key);
     return ready;
-#else
-    LksProtection_Read(&safety);
-    if (state!=MOTOR_IDLE || pending || motor_applied_sector>=6u || stopped() || !safety.hardware_qualified ||
-        (!diag.frame_current || motor_clock()-sample_at>=9602u || diag.frame.sector!=sector) ||
-        !parameters.start_timeout_ticks ||
-        !parameters.max_current_ma || !parameters.max_duty_permille) return false;
-    if (Protection_RequestRun()!=PROTECTION_OK || !Cbc_Run(&cbc,true)) {
-        motor_request_stop();
-        return false;
-    }
-    startup_at=motor_clock();
-    state=MOTOR_STARTUP;
-    return true;
-#endif
 }
 
 bool motor_request_sector(uint8_t next, uint16_t duty)
 {
     SixstepState phases;
     if (!sixstep_get(next,&phases) || !sixstep_duty_valid(duty)) return false;
-#ifdef MOTOR_M5_RELEASE
     uint32_t key=LksProtection_EnterCritical();
-#endif
     bool accepted=!pending && adc_ready && state==MOTOR_IDLE && !stopped();
-#ifdef MOTOR_M5_RELEASE
     if (active() && !pending && !resume_after_update && !stopped() &&
         duty && duty<=parameters.max_duty_permille && sample_usable()) {
         /* Use the manager to stop before reprogramming immediate output registers. */
@@ -258,16 +192,13 @@ bool motor_request_sector(uint8_t next, uint16_t duty)
         }
         if (!accepted) motor_request_stop();
     }
-#endif
     if (accepted) {
         requested_sector=next;
         requested_duty=duty;
         queued_at=motor_clock();
         pending=true;
     }
-#ifdef MOTOR_M5_RELEASE
     LksProtection_ExitCritical(key);
-#endif
     return accepted;
 }
 
@@ -278,11 +209,7 @@ static void apply_boundary(void)
     MotorStageResult result=lks_motor_pwm_stage(requested_sector, requested_duty);
     if (result==MOTOR_STAGE_LATE) return;
     if (result!=MOTOR_STAGE_APPLIED) {
-#ifdef MOTOR_M5_RELEASE
         stop_with_reason(STOP_STAGE_REJECTED,result);
-#else
-        motor_request_stop();
-#endif
         return;
     }
     ++diag.frame_epoch;
@@ -290,13 +217,8 @@ static void apply_boundary(void)
     diag.frame_current=false;
     sector=requested_sector;
     motor_applied_sector=sector;
-#ifdef MOTOR_M5_RELEASE
     applied_duty=requested_duty;
     stage_cycle=cycle;
-#endif
-#ifndef MOTOR_M5_RELEASE
-    ++motor_stage_count;
-#endif
 }
 
 /** Publish a completed or expired window and enforce the running sample gate. */
@@ -309,18 +231,12 @@ static bool finish_sample(LksCurrentPwmEvent event, uint32_t now)
     diag.frame_current=timely && diag.frame.valid_mask!=0u;
     if (diag.frame_current) sample_at=armed_at;
     if (!timely || !diag.frame.raw_mask) {
-#ifdef MOTOR_M5_RELEASE
         record_sample_fault(!timely ? 1u : 2u,event.tick);
-#else
-        ++diag.timing_faults;
-#endif
     }
-#ifdef MOTOR_M5_RELEASE
     if (active() && !pending && (stopped() || !sample_usable())) {
         stop_with_reason(stopped() ? STOP_INPUT : STOP_SAMPLING,diag.frame.valid_mask);
         return false;
     }
-#endif
     return true;
 }
 
@@ -328,32 +244,24 @@ static bool finish_sample(LksCurrentPwmEvent event, uint32_t now)
 static void service_pwm(void)
 {
     LksCurrentPwmEvent event=lks_current_pwm_event();
-#ifdef MOTOR_M5_RELEASE
     if (!event.boundary) return;
-#endif
     uint32_t now=motor_clock();
     if (event.compare || event.boundary) lks_current_ack_pwm_event(event);
     if (now-sample_at>=9602u) diag.frame_current=false;
     if (sampler.pending && (event.boundary
-#ifndef MOTOR_M5_RELEASE
-                           || lks_current_close_if_ready(&sampler)
-#endif
                            ) && !finish_sample(event,now)) return;
     if (event.boundary) {
         ++cycle;
         if (cycle-diag.frame.pwm_cycle>1u) diag.frame_current=false;
         if (event.tick < -2400 || event.tick>=MOTOR_STAGE_LATEST) return;
-#ifdef MOTOR_M5_RELEASE
         if (stopped()) {
             stop_with_reason(STOP_INPUT,0u);
             return;
         }
         bool can_resume=resume_after_update && !pending && sample_usable();
         bool staging=pending;
-#endif
         apply_boundary();
         if (state==MOTOR_STOP || state==MOTOR_FAULT) return;
-#ifdef MOTOR_M5_RELEASE
         /* Sector programming can overrun this boundary's ADC trigger.
          * The frame remains invalid until a later boundary samples the new map. */
         if (staging && !pending) {
@@ -365,28 +273,18 @@ static void service_pwm(void)
             if (cycle-idle_sample_cycle<2u) return;
             idle_sample_cycle=cycle;
         }
-#endif
         if (sampler.needs_idle_init && !lks_current_recover(&sampler)) return;
         armed_at=now;
         if (!lks_current_arm(&sampler,cycle,sector,true,&calibration)) {
-#ifdef MOTOR_M5_RELEASE
             record_sample_fault(3u,lks_current_pwm_event().tick);
-#else
-            ++diag.timing_faults;
-#endif
             return;
         }
         event=lks_current_pwm_event();
         if (event.tick>=0 || event.boundary || motor_clock()-armed_at>=4801u) {
-#ifdef MOTOR_M5_RELEASE
             record_sample_fault(4u,event.tick);
-#else
-            ++diag.timing_faults;
-#endif
             lks_current_cancel(&sampler);
             return;
         }
-#ifdef MOTOR_M5_RELEASE
         NVIC_ClearPendingIRQ(ADC0_IRQn);
         ADC0->IE=ADC_SF1_IE | ADC_HERR_IE | ADC_SERR_IE;
         if (can_resume) {
@@ -402,30 +300,22 @@ static void service_pwm(void)
             resume_after_update=false;
             LksProtection_ExitCritical(key);
         }
-#endif
     }
 }
 
 static void snapshot(DiagnosticSnapshot *out)
 {
-#ifdef MOTOR_M5_RELEASE
     uint32_t key=LksProtection_EnterCritical();
-#endif
     *out=diag;
     out->running=state==MOTOR_STARTUP || state==MOTOR_RUN;
-#ifdef MOTOR_M5_RELEASE
     out->running=out->running && !resume_after_update;
-#endif
-#ifdef MOTOR_M5_RELEASE
     out->motor_state=(uint8_t)state;
     out->applied_sector=motor_applied_sector;
     LksProtection_ExitCritical(key);
-#endif
 }
 
 bool motor_startup_result(bool success)
 {
-#ifdef MOTOR_M5_RELEASE
     uint32_t key=LksProtection_EnterCritical();
     bool ready=state==MOTOR_STARTUP && !pending && !resume_after_update;
     if (ready) {
@@ -435,29 +325,9 @@ bool motor_startup_result(bool success)
     } else if (!success && state==MOTOR_STARTUP) motor_request_stop();
     LksProtection_ExitCritical(key);
     return ready;
-#else
-    if (state!=MOTOR_STARTUP) return false;
-    if (!success || stopped() || Protection_Process()!=PROTECTION_OK ||
-        !diag.frame_current || motor_clock()-sample_at>=9602u || diag.frame.sector!=sector) {
-        motor_request_stop();
-        return false;
-    }
-    state=MOTOR_RUN;
-    return true;
-#endif
 }
 
-#ifndef MOTOR_M5_RELEASE
-static MotorReply stage_request(uint8_t next, uint16_t duty)
-{
-    if (pending) return MOTOR_BUSY;
-    if (next>=6u || !sixstep_duty_valid(duty)) return MOTOR_ARGUMENT;
-    return motor_request_sector(next,duty) ? MOTOR_ACCEPTED : MOTOR_INHIBITED;
-}
 
-#endif
-
-#ifdef MOTOR_M5_RELEASE
 /** @brief Hardware T0 owns cycle advancement and trigger setup. */
 void motor_pwm_irq(void)
 {
@@ -526,72 +396,25 @@ static const FixedTask motor_tasks[] = {
     {STATE_PERIOD_TICKS, STATE_PERIOD_TICKS, motor_state_task, motor_state_overdue},
     {480000u, 480000u, stage_timeout_task, 0}
 };
-#endif
 
-static void motor_poll(void)
+void motor_runtime_poll(void)
 {
-#ifndef MOTOR_M5_RELEASE
-    uint32_t now=motor_clock();
-    uint32_t seq=motor_request_seq;
-    bool fresh=seq!=motor_ack_seq;
-    bool press=test_pressed(GPIO_ReadInputDataBit(GPIO2,GPIO_Pin_11)!=0u,now);
-    uint32_t command=fresh ? motor_command : 0u;
-
-    if (state!=MOTOR_FAULT && Protection_Process()!=PROTECTION_OK) motor_request_stop();
-    if (command==2u || stopped()) {
-        if (state!=MOTOR_STOP && state!=MOTOR_FAULT) motor_request_stop();
-        if (fresh) motor_reply=command==2u && state==MOTOR_STOP ? MOTOR_ACCEPTED : MOTOR_INHIBITED;
-    } else if (fresh) {
-        switch (command) {
-        case 1u: motor_reply=stage_request(motor_debug_sector,motor_debug_duty); break;
-        case 3u: motor_reply=motor_request_clear() ? MOTOR_ACCEPTED : MOTOR_INHIBITED; break;
-        case 4u: motor_reply=motor_request_start() ? MOTOR_ACCEPTED : MOTOR_INHIBITED; break;
-        default: motor_reply=MOTOR_ARGUMENT; break;
-        }
-    } else if (press && state==MOTOR_IDLE) {
-        uint8_t next=motor_applied_sector<6u ? (motor_applied_sector+1u)%6u : 0u;
-        motor_reply=stage_request(next,100u);
-    }
-    if (fresh) motor_ack_seq=seq;
-#else
     if (stopped() && state!=MOTOR_STOP && state!=MOTOR_FAULT) motor_request_stop();
     MotorMonitorPoint point=motor_monitor_begin(realtime_enabled);
     fixed_schedule_run(motor_tasks,task_states,sizeof task_states/sizeof task_states[0],motor_clock);
     motor_monitor_finish(point);
-#endif
-#ifndef MOTOR_M5_RELEASE
-    if (pending && motor_clock()-queued_at>=4800000u) {
-        motor_request_stop();
-        motor_reply=MOTOR_TIMEOUT;
-    }
-    if (adc_ready && (state==MOTOR_IDLE || state==MOTOR_STARTUP || state==MOTOR_RUN)) service_pwm();
-    if ((state==MOTOR_STARTUP || state==MOTOR_RUN) && !diag.frame_current) motor_request_stop();
-    if (state==MOTOR_STARTUP && motor_clock()-startup_at>=parameters.start_timeout_ticks)
-        motor_request_stop();
-#endif
-#ifdef MOTOR_M5_RELEASE
     uint32_t diagnostic_start=motor_clock();
     diagnostic_poll(diagnostic_start);
     motor_monitor_diagnostic(diagnostic_start);
-#else
-    diagnostic_poll(motor_clock());
-#endif
 }
 
-#if defined(MOTOR_M5_RELEASE) && (!defined(MOTOR_DEBUG) || defined(MOTOR_U_CMP_DIAG) || defined(MOTOR_VGS_DIAG))
-#error "M5 Release requires only the formal motor runtime"
-#endif
 
-#if defined(MOTOR_VGS_DIAG) && !defined(MOTOR_U_CMP_DIAG)
-#error "VGS diagnostics require the isolated build"
-#endif
 
 static bool start_sampling(void)
 {
     lks_current_init(&sampler,0);
     adc_ready=true;
     lks_current_clear_pwm_events();
-#ifdef MOTOR_M5_RELEASE
     /* Equal priorities serialize sampler state across the two handlers. */
     NVIC_SetPriority(MCPWM0_IRQn,0u);
     NVIC_SetPriority(ADC0_IRQn,0u);
@@ -605,47 +428,18 @@ static bool start_sampling(void)
     realtime_enabled=true;
     NVIC_EnableIRQ(MCPWM0_IRQn);
     NVIC_EnableIRQ(ADC0_IRQn);
-#endif
     return lks_motor_pwm_start_carrier();
 }
 
-int main(void)
+void motor_runtime_init(void)
 {
-    GPIO_InitTypeDef gpio;
-    board_init_safe();
     Cbc_Init(&cbc,3u);
-    GPIO_StructInit(&gpio);
-    gpio.GPIO_Pin=GPIO_Pin_12;
-    gpio.GPIO_Mode=GPIO_Mode_IN;
-    gpio.GPIO_PuPd=GPIO_PuPd_NOPULL;
-    GPIO_PinAFConfig(GPIO2,GPIO_PinSource_12,AF0_GPIO);
-    GPIO_Init(GPIO2,&gpio);
-#ifndef MOTOR_M5_RELEASE
-    GPIO_PinAFConfig(GPIO2,GPIO_PinSource_11,AF0_GPIO);
-    gpio.GPIO_Pin=GPIO_Pin_11;
-    gpio.GPIO_PuPd=GPIO_PuPd_UP;
-    GPIO_Init(GPIO2,&gpio);
-#endif
-    lks_clock_init();
-#ifdef MOTOR_U_CMP_DIAG
-    lks_uart_init();
-    extern void motor_isolated_run(void);
-    motor_isolated_run();
-    for (;;) {}
-#endif
     state=Protection_Init()==PROTECTION_OK ? MOTOR_IDLE : MOTOR_FAULT;
     if (state==MOTOR_FAULT) Cbc_Latch(&cbc);
     if (state==MOTOR_IDLE && stopped()) motor_request_stop();
     if (state==MOTOR_IDLE && !start_sampling()) motor_request_stop();
     lks_uart_init();
-#ifdef MOTOR_M5_RELEASE
     diagnostic_init(snapshot,MOTOR_CLOCK_HZ);
-#else
-    diagnostic_init(snapshot,48000000u);
-#endif
-#ifdef MOTOR_M5_RELEASE
     for (unsigned i=0; i<sizeof motor_tasks/sizeof motor_tasks[0]; ++i)
         fixed_task_enable(&motor_tasks[i],&task_states[i],motor_clock(),true);
-#endif
-    for (;;) motor_poll();
 }

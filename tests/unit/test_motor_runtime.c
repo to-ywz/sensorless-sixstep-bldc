@@ -1,16 +1,13 @@
-/* Real foreground scheduler with simulated timing, button and ADC events. */
+/* Formal foreground and ISR paths with simulated timing, STOP and ADC events. */
 #include <assert.h>
 #include <stdio.h>
-#define main firmware_entry
 #include "../../firmware/application/motor_runtime.c"
-#undef main
 #include "protection_fake_platform.h"
 
 static FakeSysTick clock_regs;
 static bool start_high=true, stop_high=true, complete;
 static LksCurrentPwmEvent event;
 static unsigned stages;
-#ifdef MOTOR_M5_RELEASE
 FakeAdc fake_adc;
 uint32_t MCPWM0_IE0, MCPWM0_IF0;
 static bool irq_reject;
@@ -21,7 +18,6 @@ bool lks_motor_pwm_boundary_irq(bool enable)
     return true;
 }
 static bool invalid_sample;
-#endif
 FakeSysTick *fake_systick(void) { return &clock_regs; }
 uint32_t GPIO_ReadInputDataBit(uint32_t port,uint32_t pin)
 {
@@ -75,12 +71,9 @@ bool lks_current_finish(LksCurrentSampler *s,uint32_t n,bool timely,CurrentSampl
     frame->sector=s->trigger.sector;
     frame->raw_mask=timely ? 7u : 0u;
     frame->valid_mask=frame->raw_mask;
-#ifdef MOTOR_M5_RELEASE
     if (invalid_sample) frame->valid_mask=0u;
-#endif
     return true;
 }
-#ifdef MOTOR_M5_RELEASE
 static void pwm_boundary(void)
 {
     clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
@@ -122,6 +115,9 @@ int main(void)
     event=(LksCurrentPwmEvent){.tick=-2000,.boundary=true};
     motor_adc_irq();
     assert(event.boundary && pending && stages==0u);
+    event.tick=1;
+    motor_pwm_irq(); /* Obsolete boundary flag must not commit an update. */
+    assert(pending && stages==0u);
     stage_boundary();
     assert(stages==1u && fake_adc.IE!=0u);
     adc_complete();
@@ -155,7 +151,7 @@ int main(void)
     stop_high=true;
     pwm_boundary();
     motor_adc_irq();
-    motor_poll();
+    motor_runtime_poll();
     assert(state==MOTOR_STOP && diag.sample_count==stopped_samples);
     assert(motor_request_clear());
     assert(state==MOTOR_IDLE && !fake.current.moe && !motor_request_start());
@@ -183,85 +179,16 @@ int main(void)
     assert(motor_request_clear() && !fake.current.moe);
     fixed_task_enable(&motor_tasks[0],&task_states[0],motor_clock(),true);
     clock_regs.VAL=(clock_regs.VAL-3u*STATE_PERIOD_TICKS)&0xffffffu;
-    motor_poll();
+    motor_runtime_poll();
     assert(state==MOTOR_STOP && task_states[0].overruns==1u);
     uint32_t reason, detail;
     motor_stop_status(&reason,&detail);
     assert(reason==STOP_SCHEDULER && detail==2u*STATE_PERIOD_TICKS);
     MotorOverrun frozen=motor_overrun_status();
     assert(frozen.valid && frozen.interval_ticks>=detail);
-    motor_poll();
+    motor_runtime_poll();
     assert(motor_overrun_status().interval_ticks==frozen.interval_ticks);
     Fake_AssertBalanced();
     puts("Formal motor IRQ, STOP race, fault, sample snapshot and overrun PASS");
     return 0;
 }
-#else
-static void tick(uint32_t delta,int16_t phase,bool boundary)
-{
-    clock_regs.VAL=(clock_regs.VAL-delta)&0xffffffu;
-    event.tick=phase;
-    event.boundary=boundary;
-    motor_poll();
-}
-int main(void)
-{
-    Fake_Qualified();
-    assert(Protection_Init()==PROTECTION_OK);
-    state=MOTOR_IDLE;
-    adc_ready=true;
-    start_high=false;
-    tick(1000000u,0,false); /* Held at reset */
-    assert(!pending);
-    start_high=true;
-    tick(1u,0,false);
-    tick(960001u,0,false);
-    start_high=false;
-    tick(1u,0,false);
-    tick(960001u,0,false);
-    assert(pending && motor_reply==MOTOR_ACCEPTED);
-    tick(10u,1,true); /* Old T0, wrong counter phase */
-    assert(pending && !stages);
-    tick(100u,-2000,true);
-    assert(!pending && stages==1 && motor_applied_sector==0);
-    complete=true;
-    tick(2000u,10,false);
-    assert(diag.frame_current);
-
-    /* Future qualified startup, independent of today's blocked enable path. */
-    state=MOTOR_STARTUP;
-    event.tick=-2000;
-    event.boundary=true;
-    service_pwm();
-    assert(state==MOTOR_STARTUP && diag.frame_current && sampler.pending);
-    complete=true;
-    event.tick=20;
-    service_pwm();
-    assert(diag.frame_current && !sampler.pending);
-    state=MOTOR_RUN;
-    tick(2400u,-2000,true);
-    assert(state==MOTOR_RUN && diag.frame_current && sampler.pending);
-    complete=true;
-    tick(2200u,20,false);
-    assert(state==MOTOR_RUN);
-    state=MOTOR_STARTUP; /* zero startup timeout remains fail-closed */
-    tick(2400u,-2000,true);
-    assert(state==MOTOR_STOP);
-
-    state=MOTOR_IDLE;
-    motor_command=1;
-    motor_debug_sector=3;
-    motor_request_seq=1;
-    tick(1u,0,false);
-    assert(motor_ack_seq==1 && pending && stages==1);
-    stop_high=false;
-    tick(1u,-2000,true);
-    assert(state==MOTOR_STOP && !pending && stages==1 && motor_reply==MOTOR_CANCELLED);
-    stop_high=true;
-    tick(1000000u,-2000,true);
-    assert(stages==1 && state==MOTOR_STOP && fake.enable_calls==0);
-    puts("Motor scheduler: debounced dry stage, late boundary, sampling, timeout and STOP PASS");
-    return 0;
-}
-
-#endif

@@ -91,10 +91,10 @@ def check(root):
     project = ET.parse(root / 'firmware/projects/keil/lks32mc071/LK_StdPeriph.uvprojx')
     for target in project.findall('.//Targets/Target'):
         name = target.findtext('TargetName')
-        motor = name in ('Motor Debug', 'U CMP Isolated', 'VGS Isolated', 'M5 Release')
+        motor = name in ('Motor Debug', 'U CMP Isolated', 'VGS Isolated', 'Motor Control')
         files = [f.findtext('FilePath') for f in target.findall('Groups/Group/Files/File')
                  if f.findtext('FileOption/CommonProperty/IncludeInBuild') != '0']
-        assert any('motor_runtime.c' in f for f in files) == motor
+        assert any('motor_runtime.c' in f for f in files) == (name in ('Motor Debug', 'Motor Control'))
         if motor:
             assert all('bench' not in f.lower() for f in files)
             isolated = name in ('U CMP Isolated', 'VGS Isolated')
@@ -103,7 +103,7 @@ def check(root):
                 assert all('\\tests\\' not in f.lower() for f in files)
             defines = {
                 'Motor Debug': 'MOTOR_DEBUG',
-                'M5 Release': 'MOTOR_DEBUG,MOTOR_M5_RELEASE',
+                'Motor Control': 'MOTOR_DEBUG',
                 'U CMP Isolated': 'MOTOR_DEBUG,MOTOR_U_CMP_DIAG',
                 'VGS Isolated': 'MOTOR_DEBUG,MOTOR_U_CMP_DIAG,MOTOR_VGS_DIAG',
             }[name]

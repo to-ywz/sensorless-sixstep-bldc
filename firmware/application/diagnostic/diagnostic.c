@@ -9,6 +9,7 @@
 #include <string.h>
 #ifdef MOTOR_DEBUG
 #include "../motor_runtime.h"
+#include "../motor_monitor.h"
 #include "../protection/protection_manager.h"
 #endif
 
@@ -20,7 +21,7 @@ static char line[TEXT_CAPACITY];
 static unsigned used, stage, mode_switch, log_level;
 static uint32_t clock_hz, interval, last, sequence, rejected;
 static bool text, streaming, discard, receive_turn, previous_running;
-#ifdef MOTOR_M5_RELEASE
+#ifndef BENCH_DEBUG_UART
 enum { GROUP_BASIC, GROUP_CURRENT, GROUP_STARTUP };
 static unsigned group;
 #endif
@@ -51,7 +52,7 @@ void diagnostic_init(DiagnosticSource read_source, uint32_t ticks_per_second)
     source = read_source;
     clock_hz = ticks_per_second;
     interval = clock_hz / 20u;
-#ifdef MOTOR_M5_RELEASE
+#ifndef BENCH_DEBUG_UART
     text = true;
     streaming = false;
 #else
@@ -62,7 +63,7 @@ void diagnostic_init(DiagnosticSource read_source, uint32_t ticks_per_second)
     used = stage = mode_switch = 0;
     last = sequence = rejected = 0;
     log_level = 2;
-#ifdef MOTOR_M5_RELEASE
+#ifndef BENCH_DEBUG_UART
     group=GROUP_BASIC;
 #endif
 }
@@ -74,7 +75,7 @@ static void reply_fields(const char *label, uint32_t a, uint32_t b, uint32_t c, 
     (void)lks_uart_send(bytes, length);
 }
 
-#ifdef MOTOR_M5_RELEASE
+#ifndef BENCH_DEBUG_UART
 /** Parse exactly count nonnegative decimal values with bounded accumulation. */
 static bool arguments(const char *cursor, uint32_t values[], unsigned count)
 {
@@ -152,7 +153,7 @@ static void command(void)
     DiagnosticSnapshot state;
     LksUartStats stats;
     unsigned rate;
-#ifdef MOTOR_M5_RELEASE
+#ifndef BENCH_DEBUG_UART
     if (motor_control()) return;
     if (!strncmp(line,"GROUP ",6u)) {
         if (!text) return;
@@ -168,17 +169,15 @@ static void command(void)
     switch (protocol_text_parse(line, &rate)) {
     case DIAG_HELP:
         reply("HELP VERSION STATUS SAMPLE STATS STREAM RATE LOG MODE\r\n");
-#ifdef MOTOR_M5_RELEASE
+#ifndef BENCH_DEBUG_UART
         reply("GROUP BASIC | CURRENT | STARTUP\r\n");
         reply("START | STOP | STOPWHY | IDLE | CLEAR | PWM sector duty_permille\r\n");
         reply("LIMITS pole_pairs duty_permille current_mA timeout_ms\r\n");
 #endif
         break;
     case DIAG_VERSION:
-#if defined(MOTOR_M5_RELEASE)
-        reply("V0.2.0-rc1 M5 JustFloat-M5/1 runtime12\r\n");
-#elif defined(MOTOR_DEBUG)
-        reply("V0.2 Motor Debug M5/2 JustFloat-M3/1\r\n");
+#ifndef BENCH_DEBUG_UART
+        reply("V0.2.0-rc1 M5 JustFloat-M5/1 R10\r\n");
 #else
         reply("V0.2 DEBUG-01 JustFloat-M3/1\r\n");
 #endif
@@ -188,7 +187,6 @@ static void command(void)
 #ifdef MOTOR_DEBUG
             ProtectionSnapshot hw;
             LksProtection_Read(&hw);
-#ifdef MOTOR_M5_RELEASE
             ProtectionFaultInfo fault;
             Protection_GetFaultInfo(&fault);
             reply_fields("MOTOR state,carrier,MOE,sector ",motor_state(),
@@ -196,10 +194,6 @@ static void command(void)
             reply_fields("FAULT latched,reason,EIF,RAW ",fault.latched,fault.reason,
                          fault.first_fault.eif,
                          fault.first_fault.raw_valid ? fault.first_fault.raw : 2u);
-#else
-            reply_fields("MOTOR state,carrier,reply,sector ",motor_state(),
-                         hw.mcpwm_readable && (hw.tclk & 0x40u),motor_reply,motor_applied_sector);
-#endif
 #endif
             source(&state);
             reply_fields("STATUS running,current,count,faults ",
@@ -242,7 +236,7 @@ static void command(void)
             mode_switch = TO_TEXT;
             stage = 0;
         }
-#ifdef MOTOR_M5_RELEASE
+#ifndef BENCH_DEBUG_UART
         else reply("OK TEXT\r\n");
 #endif
         break;
@@ -328,7 +322,7 @@ void diagnostic_poll(uint32_t ticks)
             stage = 1;
         }
     } else if (stage <= JUSTFLOAT_CHANNELS) {
-#ifdef MOTOR_M5_RELEASE
+#ifndef BENCH_DEBUG_UART
         unsigned channel=stage-1u;
         uint8_t *out=&frame[channel*4u];
         if (channel==14u) justfloat_store(out,(float)group);

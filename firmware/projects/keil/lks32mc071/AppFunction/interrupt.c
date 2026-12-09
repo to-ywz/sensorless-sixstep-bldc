@@ -49,7 +49,7 @@ void ADC1_IRQHandler(void)
  *******************************************************************************/
 void MCPWM0_IRQHandler(void)
 {
-#ifdef MOTOR_M5_RELEASE
+#if defined(MOTOR_DEBUG) && !defined(MOTOR_U_CMP_DIAG)
     extern void motor_pwm_irq(void);
     motor_pwm_irq();
 #endif
@@ -317,7 +317,7 @@ void DSP0_IRQHandler(void)
 }
 void ADC0_IRQHandler(void)
 {
-#ifdef MOTOR_M5_RELEASE
+#if defined(MOTOR_DEBUG) && !defined(MOTOR_U_CMP_DIAG)
     extern void motor_adc_irq(void);
     motor_adc_irq();
 #endif

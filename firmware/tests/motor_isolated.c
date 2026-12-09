@@ -4,7 +4,7 @@
  */
 #include "lks32mc07x_lib.h"
 #include "board_init.h"
-#include "../application/motor_runtime.h"
+#include "../platform/lks32mc071/lks_clock.h"
 #include "../application/diagnostic/protocol_text.h"
 #include "../application/protection/protection_manager.h"
 #include "../platform/lks32mc071/lks_current_sample.h"
@@ -17,7 +17,6 @@
 static bool stopped(void) { return GPIO_ReadInputDataBit(GPIO2,GPIO_Pin_12)==0u; }
 
 /** @brief Run the isolated one-command-per-reset foreground service. */
-void motor_isolated_run(void);
 
 /* Watch supplies measured, approved DAC codes. Defaults inhibit the test. */
 volatile uint16_t u_cmp_baseline=0xffffu, u_cmp_trigger=0xffffu;
@@ -34,8 +33,8 @@ static void u_cmp_snapshot(volatile ProtectionSnapshot *out)
 
 static void u_cmp_wait(void)
 {
-    uint32_t start=motor_clock();
-    while (motor_clock()-start<4800u) {}
+    uint32_t start=lks_clock_now();
+    while (lks_clock_now()-start<4800u) {}
 }
 
 volatile uint8_t u_cmp_tune, u_cmp_raw=2u;
@@ -107,7 +106,7 @@ static bool u_cmp_tuning(void)
     uint8_t phase=0u;
     if (!u_cmp_configure(range,maximum,phase)) return false;
     enum { UART_REPORT_TICKS=24000000u };
-    uint32_t last_report=motor_clock()-UART_REPORT_TICKS;
+    uint32_t last_report=lks_clock_now()-UART_REPORT_TICKS;
     uint32_t edge_count=0u;
     uint32_t rising_code=0xffffffffu, falling_code=0xffffffffu;
     uint32_t previous_raw=2u;
@@ -160,7 +159,7 @@ static bool u_cmp_tuning(void)
             else falling_code=u_cmp_dac_code;
         }
         previous_raw=u_cmp_raw;
-        uint32_t now=motor_clock();
+        uint32_t now=lks_clock_now();
         if (now-last_report>=UART_REPORT_TICKS) {
             uint32_t afe1=SYS_AFE_REG1;
             last_report=now;
@@ -262,7 +261,7 @@ static uint32_t cmp_timeout_probe(bool report, bool gate, bool inject)
     const uint32_t clu_initial=CLU->OUT;
     uint32_t clu_seen=clu_initial;
     TIM_ClearIRQFlag(UTIMER0,TIMER_IF_CH0 | TIMER_IF_CH1 | TIMER_IF_ZERO);
-    uint32_t start=motor_clock();
+    uint32_t start=lks_clock_now();
     if (!inject) board_heartbeat_toggle();
 #ifdef MOTOR_VGS_DIAG
     bool marked=!inject;
@@ -302,8 +301,8 @@ static uint32_t cmp_timeout_probe(bool report, bool gate, bool inject)
     } while (!(after.eif & (MCPWM0_EIF_FAIL0_IF_BIT | MCPWM0_EIF_FAIL1_IF_BIT)) &&
              !stopped() &&
              (!gate || UTIMER0->CNT<6000u) &&
-             motor_clock()-start<(gate ? 12000u : 96000u));
-    uint32_t elapsed_ticks=motor_clock()-start;
+             lks_clock_now()-start<(gate ? 12000u : 96000u));
+    uint32_t elapsed_ticks=lks_clock_now()-start;
     uint32_t count=UTIMER0->CNT;
     uint32_t event=after.eif;
 #ifdef MOTOR_VGS_DIAG
@@ -362,8 +361,8 @@ static void cmp_timeout_series(void)
         if (ticks<minimum) minimum=ticks;
         if (ticks>maximum) maximum=ticks;
         if (passed==REPEATS) break;
-        uint32_t pause_at=motor_clock();
-        while (!stopped() && motor_clock()-pause_at<PAUSE_TICKS) {}
+        uint32_t pause_at=lks_clock_now();
+        while (!stopped() && lks_clock_now()-pause_at<PAUSE_TICKS) {}
         if (stopped()) {
             static const char stop[]="LIMIT STOP\r\n";
             (void)lks_uart_send(stop,sizeof(stop)-1u);
@@ -551,18 +550,18 @@ static void u_cmp_serial_poll(bool available, bool tuning, uint16_t minimum,
     }
 }
 
-void motor_isolated_run(void)
+static void motor_isolated_run(void)
 {
     bool raw_pressed=stopped(), stable_pressed=raw_pressed;
     bool released=false, used=false;
-    uint32_t changed=motor_clock(), pressed_at=changed;
+    uint32_t changed=lks_clock_now(), pressed_at=changed;
 
     if (Protection_Init()!=PROTECTION_OK || Protection_RequestStop()!=PROTECTION_OK) {
         u_cmp_result=2u;
         return;
     }
     for (;;) {
-        uint32_t now=motor_clock();
+        uint32_t now=lks_clock_now();
         bool pressed=stopped();
         u_cmp_serial_poll(!used && !pressed,false,0u,0u);
 #ifdef MOTOR_VGS_DIAG
@@ -625,4 +624,25 @@ void motor_isolated_run(void)
             released=true;
         }
     }
+}
+
+/** Enter the isolated test after the same safe boot and input setup as runtime12. */
+int main(void)
+{
+    GPIO_InitTypeDef gpio;
+    board_init_safe();
+    GPIO_StructInit(&gpio);
+    gpio.GPIO_Pin=GPIO_Pin_12;
+    gpio.GPIO_Mode=GPIO_Mode_IN;
+    gpio.GPIO_PuPd=GPIO_PuPd_NOPULL;
+    GPIO_PinAFConfig(GPIO2,GPIO_PinSource_12,AF0_GPIO);
+    GPIO_Init(GPIO2,&gpio);
+    GPIO_PinAFConfig(GPIO2,GPIO_PinSource_11,AF0_GPIO);
+    gpio.GPIO_Pin=GPIO_Pin_11;
+    gpio.GPIO_PuPd=GPIO_PuPd_UP;
+    GPIO_Init(GPIO2,&gpio);
+    lks_clock_init();
+    lks_uart_init();
+    motor_isolated_run();
+    for (;;) {}
 }

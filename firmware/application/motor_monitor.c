@@ -3,6 +3,7 @@
  */
 #include "motor_monitor.h"
 #include "lks32mc07x_lib.h"
+#include "../platform/lks32mc071/lks_clock.h"
 #include "protection/protection_manager.h"
 
 static MotorIrqStats irq_stats;
@@ -46,7 +47,7 @@ void motor_monitor_freeze(void)
 {
     if (!overrun.valid) {
         overrun=(MotorOverrun){
-            .valid=1u, .interval_ticks=motor_clock()-last_poll,
+            .valid=1u, .interval_ticks=lks_clock_now()-last_poll,
             .pwm_count=irq_stats.pwm_count-previous_pwm, .adc_count=irq_stats.adc_count-previous_adc,
             .pwm_ticks=pwm_ticks-previous_pwm_ticks, .adc_ticks=adc_ticks-previous_adc_ticks,
             .schedule_ticks=previous_schedule_ticks, .diagnostic_ticks=previous_diagnostic_ticks,
@@ -81,20 +82,20 @@ void motor_monitor_irq(bool pwm, uint32_t start)
 
 MotorMonitorPoint motor_monitor_begin(bool enabled)
 {
-    uint32_t now=motor_clock();
+    uint32_t now=lks_clock_now();
     if (enabled && last_poll) {
         uint32_t gap=now-last_poll;
         if (gap>irq_stats.poll_max_ticks) irq_stats.poll_max_ticks=gap;
     }
     uint32_t key=LksProtection_EnterCritical();
-    MotorMonitorPoint point={motor_clock(),irq_stats.pwm_count,irq_stats.adc_count,pwm_ticks,adc_ticks};
+    MotorMonitorPoint point={lks_clock_now(),irq_stats.pwm_count,irq_stats.adc_count,pwm_ticks,adc_ticks};
     LksProtection_ExitCritical(key);
     return point;
 }
 
 void motor_monitor_finish(MotorMonitorPoint point)
 {
-    previous_schedule_ticks=motor_clock()-point.now;
+    previous_schedule_ticks=lks_clock_now()-point.now;
     last_poll=point.now;
     previous_pwm=point.pwm;
     previous_adc=point.adc;
@@ -104,5 +105,5 @@ void motor_monitor_finish(MotorMonitorPoint point)
 
 void motor_monitor_diagnostic(uint32_t start)
 {
-    previous_diagnostic_ticks=motor_clock()-start;
+    previous_diagnostic_ticks=lks_clock_now()-start;
 }
