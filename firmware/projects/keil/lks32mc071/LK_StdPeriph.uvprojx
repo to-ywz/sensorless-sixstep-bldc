@@ -396,6 +396,12 @@
               <FilePath>..\..\..\application\main.c</FilePath>
             </File>
             <File>
+              <FileName>motor_monitor.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\application\motor_monitor.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
+            </File>
+            <File>
               <FileName>motor_runtime.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\motor_runtime.c</FilePath>
@@ -520,6 +526,12 @@
               <FileName>current_sample.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\motor\current\current_sample.c</FilePath>
+            </File>
+            <File>
+              <FileName>lks_clock.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\platform\lks32mc071\lks_clock.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
             </File>
             <File>
               <FileName>lks_current_sample.c</FileName>
@@ -1123,6 +1135,12 @@
               <FilePath>..\..\..\application\main.c</FilePath>
             </File>
             <File>
+              <FileName>motor_monitor.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\application\motor_monitor.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
+            </File>
+            <File>
               <FileName>motor_runtime.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\motor_runtime.c</FilePath>
@@ -1247,6 +1265,12 @@
               <FileName>current_sample.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\motor\current\current_sample.c</FilePath>
+            </File>
+            <File>
+              <FileName>lks_clock.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\platform\lks32mc071\lks_clock.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
             </File>
             <File>
               <FileName>lks_current_sample.c</FileName>
@@ -1902,6 +1926,12 @@
               </FileOption>
             </File>
             <File>
+              <FileName>motor_monitor.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\application\motor_monitor.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
+            </File>
+            <File>
               <FileName>motor_runtime.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\motor_runtime.c</FilePath>
@@ -2230,6 +2260,11 @@
               <FileName>current_sample.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\motor\current\current_sample.c</FilePath>
+            </File>
+            <File>
+              <FileName>lks_clock.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\platform\lks32mc071\lks_clock.c</FilePath>
             </File>
             <File>
               <FileName>lks_current_sample.c</FileName>
@@ -3038,6 +3073,12 @@
               </FileOption>
             </File>
             <File>
+              <FileName>motor_monitor.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\application\motor_monitor.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
+            </File>
+            <File>
               <FileName>motor_runtime.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\motor_runtime.c</FilePath>
@@ -3366,6 +3407,11 @@
               <FileName>current_sample.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\motor\current\current_sample.c</FilePath>
+            </File>
+            <File>
+              <FileName>lks_clock.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\platform\lks32mc071\lks_clock.c</FilePath>
             </File>
             <File>
               <FileName>lks_current_sample.c</FileName>
@@ -4123,6 +4169,12 @@
               </FileOption>
             </File>
             <File>
+              <FileName>motor_monitor.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\application\motor_monitor.c</FilePath>
+              <FileOption><CommonProperty><IncludeInBuild>0</IncludeInBuild></CommonProperty></FileOption>
+            </File>
+            <File>
               <FileName>motor_runtime.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\motor_runtime.c</FilePath>
@@ -4451,6 +4503,11 @@
               <FileName>current_sample.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\motor\current\current_sample.c</FilePath>
+            </File>
+            <File>
+              <FileName>lks_clock.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\platform\lks32mc071\lks_clock.c</FilePath>
             </File>
             <File>
               <FileName>lks_current_sample.c</FileName>
@@ -5208,6 +5265,11 @@
               </FileOption>
             </File>
             <File>
+              <FileName>motor_monitor.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\application\motor_monitor.c</FilePath>
+            </File>
+            <File>
               <FileName>motor_runtime.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\application\motor_runtime.c</FilePath>
@@ -5536,6 +5598,11 @@
               <FileName>current_sample.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\motor\current\current_sample.c</FilePath>
+            </File>
+            <File>
+              <FileName>lks_clock.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\platform\lks32mc071\lks_clock.c</FilePath>
             </File>
             <File>
               <FileName>lks_current_sample.c</FileName>

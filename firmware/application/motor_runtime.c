@@ -4,8 +4,10 @@
  * @version V0.2.0-rc1 (development candidate)
  */
 #include "motor_runtime.h"
+#include "../platform/lks32mc071/lks_clock.h"
 #ifdef MOTOR_M5_RELEASE
 #include "../common/fixed_schedule.h"
+#include "motor_monitor.h"
 #endif
 #include "../platform/lks32mc071/lks_motor_pwm.h"
 #include "protection/cbc_policy.h"
@@ -31,7 +33,7 @@ const MotorParameters *motor_parameters(void) { return &parameters; }
 static DiagnosticSnapshot diag;
 static LksCurrentSampler sampler;
 static CurrentCalibration calibration; /* version zero until measured */
-static uint32_t previous, elapsed, cycle, armed_at;
+static uint32_t cycle, armed_at;
 static uint8_t sector, requested_sector;
 static uint16_t requested_duty;
 static bool pending, adc_ready;
@@ -42,48 +44,12 @@ static bool realtime_enabled;
 static uint16_t applied_duty;
 static bool resume_after_update;
 static uint32_t stop_reason, stop_detail;
-static MotorIrqStats irq_stats;
-static uint32_t last_poll, idle_sample_cycle;
-static uint32_t pwm_ticks, adc_ticks;
-static uint32_t previous_pwm, previous_adc, previous_pwm_ticks, previous_adc_ticks;
-static uint32_t previous_schedule_ticks, previous_diagnostic_ticks;
-static MotorOverrun overrun;
-static MotorSampleFault sample_fault;
-static uint32_t stage_cycle;
-
-MotorSampleFault motor_sample_fault(void)
-{
-    uint32_t key=LksProtection_EnterCritical();
-    MotorSampleFault result=sample_fault;
-    LksProtection_ExitCritical(key);
-    return result;
-}
+static uint32_t idle_sample_cycle, stage_cycle;
 
 static void record_sample_fault(uint32_t reason, int16_t tick)
 {
-    sample_fault=(MotorSampleFault){reason,cycle,ADC0->IF,MCPWM0_IF0,tick,stage_cycle};
+    motor_monitor_fault((MotorSampleFault){reason,cycle,ADC0->IF,MCPWM0_IF0,tick,stage_cycle});
     ++diag.timing_faults;
-}
-
-MotorOverrun motor_overrun_status(void)
-{
-    return overrun; /* Written and queried by the foreground owner. */
-}
-
-MotorIrqStats motor_irq_stats(void)
-{
-    uint32_t key=LksProtection_EnterCritical();
-    MotorIrqStats result=irq_stats;
-    LksProtection_ExitCritical(key);
-    return result;
-}
-
-/** Measure with the down-counter so the probe does not extend interrupt masking. */
-static void measure_irq(uint32_t start, uint32_t *maximum, uint32_t *total)
-{
-    uint32_t duration=(start-SysTick->VAL)&0xffffffu;
-    if (duration>*maximum) *maximum=duration;
-    *total+=duration;
 }
 
 enum { STOP_REQUEST=1, STOP_INPUT, STOP_SCHEDULER, STOP_STAGE_TIMEOUT,
@@ -165,20 +131,7 @@ static bool test_pressed(bool released, uint32_t now)
 
 MotorState motor_state(void) { return state; }
 
-uint32_t motor_clock(void)
-{
-#ifdef MOTOR_M5_RELEASE
-    uint32_t key=LksProtection_EnterCritical();
-#endif
-    uint32_t now=SysTick->VAL;
-    elapsed+=(previous-now)&0xffffffu;
-    previous=now;
-    uint32_t ticks=elapsed;
-#ifdef MOTOR_M5_RELEASE
-    LksProtection_ExitCritical(key);
-#endif
-    return ticks;
-}
+uint32_t motor_clock(void) { return lks_clock_now(); }
 
 static bool stopped(void) { return GPIO_ReadInputDataBit(GPIO2,GPIO_Pin_12)==0u; }
 
@@ -510,9 +463,8 @@ void motor_pwm_irq(void)
 {
     uint32_t start=SysTick->VAL;
     if (realtime_enabled) {
-        ++irq_stats.pwm_count;
         service_pwm();
-        measure_irq(start,&irq_stats.pwm_max_ticks,&pwm_ticks);
+        motor_monitor_irq(true,start);
     }
 }
 
@@ -522,14 +474,13 @@ void motor_adc_irq(void)
     uint32_t start=SysTick->VAL;
     ADC0->IE=0u;
     if (realtime_enabled) {
-        ++irq_stats.adc_count;
         if (sampler.pending) {
             LksCurrentPwmEvent event=lks_current_pwm_event();
             /* PWM owns T0 and will expire the previous window if necessary. */
             if (!event.boundary && lks_current_close_if_ready(&sampler))
                 (void)finish_sample(event,motor_clock());
         }
-        measure_irq(start,&irq_stats.adc_max_ticks,&adc_ticks);
+        motor_monitor_irq(false,start);
     }
 }
 
@@ -557,15 +508,7 @@ static void motor_state_overdue(void)
 {
     uint32_t key=LksProtection_EnterCritical();
     if (state!=MOTOR_STOP && state!=MOTOR_FAULT) {
-        if (!overrun.valid) {
-            overrun=(MotorOverrun){
-                .valid=1u, .interval_ticks=motor_clock()-last_poll,
-                .pwm_count=irq_stats.pwm_count-previous_pwm, .adc_count=irq_stats.adc_count-previous_adc,
-                .pwm_ticks=pwm_ticks-previous_pwm_ticks, .adc_ticks=adc_ticks-previous_adc_ticks,
-                .schedule_ticks=previous_schedule_ticks, .diagnostic_ticks=previous_diagnostic_ticks,
-                .pwm_flags=MCPWM0_IF0, .adc_flags=ADC0->IF
-            };
-        }
+        motor_monitor_freeze();
         stop_with_reason(STOP_SCHEDULER,task_states[0].last_late_ticks);
     }
     LksProtection_ExitCritical(key);
@@ -612,23 +555,9 @@ static void motor_poll(void)
     if (fresh) motor_ack_seq=seq;
 #else
     if (stopped() && state!=MOTOR_STOP && state!=MOTOR_FAULT) motor_request_stop();
-    uint32_t now=motor_clock();
-    if (realtime_enabled && last_poll) {
-        uint32_t gap=now-last_poll;
-        if (gap>irq_stats.poll_max_ticks) irq_stats.poll_max_ticks=gap;
-    }
-    uint32_t key=LksProtection_EnterCritical();
-    now=motor_clock();
-    uint32_t pwm_start=irq_stats.pwm_count, adc_start=irq_stats.adc_count;
-    uint32_t pwm_time_start=pwm_ticks, adc_time_start=adc_ticks;
-    LksProtection_ExitCritical(key);
+    MotorMonitorPoint point=motor_monitor_begin(realtime_enabled);
     fixed_schedule_run(motor_tasks,task_states,sizeof task_states/sizeof task_states[0],motor_clock);
-    previous_schedule_ticks=motor_clock()-now;
-    last_poll=now;
-    previous_pwm=pwm_start;
-    previous_adc=adc_start;
-    previous_pwm_ticks=pwm_time_start;
-    previous_adc_ticks=adc_time_start;
+    motor_monitor_finish(point);
 #endif
 #ifndef MOTOR_M5_RELEASE
     if (pending && motor_clock()-queued_at>=4800000u) {
@@ -643,7 +572,7 @@ static void motor_poll(void)
 #ifdef MOTOR_M5_RELEASE
     uint32_t diagnostic_start=motor_clock();
     diagnostic_poll(diagnostic_start);
-    previous_diagnostic_ticks=motor_clock()-diagnostic_start;
+    motor_monitor_diagnostic(diagnostic_start);
 #else
     diagnostic_poll(motor_clock());
 #endif
@@ -670,14 +599,8 @@ static bool start_sampling(void)
     NVIC_ClearPendingIRQ(ADC0_IRQn);
     ADC0->IE=0u;
     if (!lks_motor_pwm_boundary_irq(true)) return false;
-    irq_stats=(MotorIrqStats){0};
-    overrun=(MotorOverrun){0};
-    sample_fault=(MotorSampleFault){0};
+    motor_monitor_reset();
     stage_cycle=cycle-1u;
-    pwm_ticks=adc_ticks=0u;
-    previous_pwm=previous_adc=previous_pwm_ticks=previous_adc_ticks=0u;
-    previous_schedule_ticks=previous_diagnostic_ticks=0u;
-    last_poll=0u;
     idle_sample_cycle=cycle-2u;
     realtime_enabled=true;
     NVIC_EnableIRQ(MCPWM0_IRQn);
@@ -703,10 +626,7 @@ int main(void)
     gpio.GPIO_PuPd=GPIO_PuPd_UP;
     GPIO_Init(GPIO2,&gpio);
 #endif
-    SysTick->LOAD=0xffffffu;
-    SysTick->VAL=0u;
-    SysTick->CTRL=SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
-    previous=SysTick->VAL;
+    lks_clock_init();
 #ifdef MOTOR_U_CMP_DIAG
     lks_uart_init();
     extern void motor_isolated_run(void);

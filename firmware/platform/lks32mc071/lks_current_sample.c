@@ -1,8 +1,8 @@
 #include "lks_current_sample.h"
 #include "lks32mc07x_lib.h"
 #ifdef MOTOR_DEBUG
-#include "../../application/motor_runtime.h"
-#define sample_clock motor_clock
+#include "lks_clock.h"
+#define sample_clock lks_clock_now
 #else
 #include "bench_sixstep_output.h"
 #define sample_clock bench_sixstep_clock
