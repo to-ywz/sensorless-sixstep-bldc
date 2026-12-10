@@ -3,11 +3,11 @@
  * @brief Nonblocking UART text commands and coherent JustFloat snapshots.
  */
 #include "diagnostic.h"
-#if defined(BENCH_DEBUG_UART) || defined(MOTOR_DEBUG)
+#if defined(BENCH_DEBUG_UART) || !defined(LKS_BENCH_BUILD)
 #include "protocol_text.h"
 #include "../../platform/lks32mc071/lks_uart.h"
 #include <string.h>
-#ifdef MOTOR_DEBUG
+#ifndef LKS_BENCH_BUILD
 #include "../motor_runtime.h"
 #include "../motor_monitor.h"
 #include "../protection/protection_manager.h"
@@ -184,7 +184,7 @@ static void command(void)
         break;
     case DIAG_STATUS:
         if (text) {
-#ifdef MOTOR_DEBUG
+#ifndef LKS_BENCH_BUILD
             ProtectionSnapshot hw;
             LksProtection_Read(&hw);
             ProtectionFaultInfo fault;

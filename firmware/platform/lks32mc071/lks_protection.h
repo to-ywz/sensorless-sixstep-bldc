@@ -55,13 +55,4 @@ ProtectionResult LksProtection_M4RetryUpAtT0(void);
 #ifdef M2_P1_DYNAMIC
 uint32_t LksProtection_SelectBenchOutput(uint32_t output);
 #endif
-#ifdef MOTOR_U_CMP_DIAG
-uint32_t LksProtection_MaskFailForIsolatedTuning(void);
-uint32_t LksProtection_ArmIsolatedFail0(void);
-uint32_t LksProtection_ArmIsolatedTimeout(void);
-#ifdef MOTOR_VGS_DIAG
-uint32_t LksProtection_StartIsolatedUn(void);
-#endif
-uint32_t LksProtection_ResetIsolatedTimeout(void);
-#endif
 #endif

@@ -70,7 +70,9 @@ with tempfile.TemporaryDirectory(prefix='lks560-tests-') as temp:
             continue
         defines = ['-DBENCH_DEBUG_UART'] if name.startswith('uart') else []
         if name == 'motor-release':
-            defines += ['-DMOTOR_DEBUG']
+            defines += ['-DTEST_MOTOR_IRQ']
+        if name in ('current', 'lks560') or name.startswith('uart'):
+            defines.append('-DLKS_BENCH_BUILD')
         if name == 'uart-3m':
             defines.append('-DBENCH_DEBUG_UART_3M_EXPERIMENTAL')
         exe = str(Path(temp)/(name+'.exe'))

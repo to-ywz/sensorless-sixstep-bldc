@@ -3,20 +3,20 @@
  */
 #include "motor_runtime.h"
 #include "board_init.h"
-#include "lks32mc07x_lib.h"
+#include "diagnostic/diagnostic.h"
+#include "motor_monitor.h"
 #include "../platform/lks32mc071/lks_clock.h"
 
 int main(void)
 {
-    GPIO_InitTypeDef gpio;
     board_init_safe();
-    GPIO_StructInit(&gpio);
-    gpio.GPIO_Pin=GPIO_Pin_12;
-    gpio.GPIO_Mode=GPIO_Mode_IN;
-    gpio.GPIO_PuPd=GPIO_PuPd_NOPULL;
-    GPIO_PinAFConfig(GPIO2,GPIO_PinSource_12,AF0_GPIO);
-    GPIO_Init(GPIO2,&gpio);
+    board_stop_init();
     lks_clock_init();
     motor_runtime_init();
-    for (;;) motor_runtime_poll();
+    for (;;) {
+        motor_runtime_poll();
+        uint32_t start=lks_clock_now();
+        diagnostic_poll(start);
+        motor_monitor_diagnostic(start);
+    }
 }

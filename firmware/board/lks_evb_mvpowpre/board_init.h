@@ -5,6 +5,9 @@
 #ifndef BOARD_INIT_H
 #define BOARD_INIT_H
 
+#include <stdbool.h>
+#include <stdint.h>
+
 /**
  * @brief Configure the board for logic-only testing.
  *
@@ -25,6 +28,11 @@ void board_pwm_inputs_off(void);
 
 /** @brief Toggle the logic-level heartbeat output P0.6. */
 void board_heartbeat_toggle(void);
+
+/** Configure the physical STOP input without internal pull. */
+void board_stop_init(void);
+/** Read the active-low STOP input. Safe from foreground and motor IRQs. */
+bool board_stop_pressed(void);
 
 /* Detached-core-board P0 diagnostic stimulus. */
 void board_p0_stimulus_init(void);

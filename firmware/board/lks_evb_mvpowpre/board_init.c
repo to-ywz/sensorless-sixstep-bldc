@@ -81,7 +81,7 @@ void board_heartbeat_toggle(void)
 
 
 /* P0 diagnostic stimulus on the detached core board's P0.0 header. */
-#ifndef MOTOR_DEBUG
+#ifdef LKS_BENCH_BUILD
 void board_p0_stimulus_init(void)
 {
     GPIO_InitTypeDef gpio;
@@ -100,3 +100,19 @@ void board_p0_stimulus_set(uint32_t high)
 }
 
 #endif
+
+void board_stop_init(void)
+{
+    GPIO_InitTypeDef gpio;
+    GPIO_StructInit(&gpio);
+    gpio.GPIO_Pin=GPIO_Pin_12;
+    gpio.GPIO_Mode=GPIO_Mode_IN;
+    gpio.GPIO_PuPd=GPIO_PuPd_NOPULL;
+    GPIO_PinAFConfig(GPIO2,GPIO_PinSource_12,AF0_GPIO);
+    GPIO_Init(GPIO2,&gpio);
+}
+
+bool board_stop_pressed(void)
+{
+    return GPIO_ReadInputDataBit(GPIO2,GPIO_Pin_12)==0u;
+}

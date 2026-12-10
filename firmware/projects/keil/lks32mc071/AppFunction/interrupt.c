@@ -49,7 +49,7 @@ void ADC1_IRQHandler(void)
  *******************************************************************************/
 void MCPWM0_IRQHandler(void)
 {
-#if defined(MOTOR_DEBUG) && !defined(MOTOR_U_CMP_DIAG)
+#if !defined(LKS_BENCH_BUILD) && !defined(MOTOR_U_CMP_DIAG)
     extern void motor_pwm_irq(void);
     motor_pwm_irq();
 #endif
@@ -203,12 +203,12 @@ void CMP_IRQHandler(void)
  -----------------------------------------------------------------------------
  2020/8/5      V1.0           Howlet Li          ´´½¨
  *******************************************************************************/
-#if defined(BENCH_DEBUG_UART) || defined(MOTOR_DEBUG)
+#if defined(BENCH_DEBUG_UART) || !defined(LKS_BENCH_BUILD)
 #include "../../../../platform/lks32mc071/lks_uart.h"
 #endif
 void UART0_IRQHandler(void)
 {
-#if defined(BENCH_DEBUG_UART) || defined(MOTOR_DEBUG)
+#if defined(BENCH_DEBUG_UART) || !defined(LKS_BENCH_BUILD)
     lks_uart_irq();
 #endif
 
@@ -317,7 +317,7 @@ void DSP0_IRQHandler(void)
 }
 void ADC0_IRQHandler(void)
 {
-#if defined(MOTOR_DEBUG) && !defined(MOTOR_U_CMP_DIAG)
+#if !defined(LKS_BENCH_BUILD) && !defined(MOTOR_U_CMP_DIAG)
     extern void motor_adc_irq(void);
     motor_adc_irq();
 #endif

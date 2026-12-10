@@ -29,7 +29,7 @@ def function(text, name):
 def default_source(text):
     # Project sources use flat, explicit experiment guards.
     # Reject unfamiliar directives instead of silently dropping source.
-    parts = re.split(r"^\s*#ifdef (?:M2_P1_DYNAMIC|M4_EXTERNAL_OC_BASELINE|MOTOR_DEBUG)[ \t]*$\n", text, flags=re.M)
+    parts = re.split(r"^\s*#(?:ifdef (?:M2_P1_DYNAMIC|M4_EXTERNAL_OC_BASELINE)|ifndef LKS_BENCH_BUILD)[ \t]*$\n", text, flags=re.M)
     result = parts[0]
     for part in parts[1:]:
         branch, end, tail = part.partition("#endif")
@@ -44,7 +44,10 @@ def default_source(text):
 
 def check(root):
     platform = root / 'firmware/platform/lks32mc071/lks_protection.c'
-    source = default_source(without_comments(platform.read_text(encoding='utf-8')))
+    platform_text = without_comments(platform.read_text(encoding='utf-8'))
+    source = default_source(platform_text)
+    formal_read = function(platform_text, 'LksProtection_Read')
+    assert re.findall(r's->hardware_qualified\s*=\s*([^;]+);', formal_read) == ['0u']
     read = function(source, 'LksProtection_Read')
     for field in ('config_valid', 'raw_valid', 'hardware_qualified'):
         assignments = re.findall(r's->' + field + r'\s*=\s*([^;]+);', read)
@@ -89,12 +92,19 @@ def check(root):
     # Keil merges file lists across targets. A missing file entry is insufficient.
     import xml.etree.ElementTree as ET
     project = ET.parse(root / 'firmware/projects/keil/lks32mc071/LK_StdPeriph.uvprojx')
-    for target in project.findall('.//Targets/Target'):
+    targets = project.findall('.//Targets/Target')
+    assert {t.findtext('TargetName') for t in targets} == {
+        'Linko 07x Project', 'Linko 07x Project_ac6', 'U CMP Isolated',
+        'VGS Isolated', 'Motor Control',
+    }
+    for target in targets:
         name = target.findtext('TargetName')
-        motor = name in ('Motor Debug', 'U CMP Isolated', 'VGS Isolated', 'Motor Control')
+        motor = name in ('U CMP Isolated', 'VGS Isolated', 'Motor Control')
         files = [f.findtext('FilePath') for f in target.findall('Groups/Group/Files/File')
                  if f.findtext('FileOption/CommonProperty/IncludeInBuild') != '0']
-        assert any('motor_runtime.c' in f for f in files) == (name in ('Motor Debug', 'Motor Control'))
+        assert any('motor_runtime.c' in f for f in files) == (name == 'Motor Control')
+        for component in ('motor_main.c', 'lks_motor_pwm.c'):
+            assert any(component in f for f in files) == (name == 'Motor Control')
         if motor:
             assert all('bench' not in f.lower() for f in files)
             isolated = name in ('U CMP Isolated', 'VGS Isolated')
@@ -102,15 +112,14 @@ def check(root):
             if not isolated:
                 assert all('\\tests\\' not in f.lower() for f in files)
             defines = {
-                'Motor Debug': 'MOTOR_DEBUG',
-                'Motor Control': 'MOTOR_DEBUG',
-                'U CMP Isolated': 'MOTOR_DEBUG,MOTOR_U_CMP_DIAG',
-                'VGS Isolated': 'MOTOR_DEBUG,MOTOR_U_CMP_DIAG,MOTOR_VGS_DIAG',
+                'Motor Control': '',
+                'U CMP Isolated': 'MOTOR_U_CMP_DIAG',
+                'VGS Isolated': 'MOTOR_U_CMP_DIAG,MOTOR_VGS_DIAG',
             }[name]
             assert target.findtext('.//Cads/VariousControls/Define') == defines
     runtime = without_comments((root / 'firmware/application/motor_runtime.c').read_text())
     assert 'MCPWM0_FAIL012' not in runtime
-    platform_source = without_comments(platform.read_text(encoding='utf-8'))
+    platform_source = without_comments(platform.with_name('lks_motor_pwm.c').read_text(encoding='utf-8'))
     stage = function(platform_source, 'lks_motor_pwm_stage')
     forbidden_write = r'\bMCPWM0_(?:CNT0|TCLK|FAIL012)\s*(?:[|&^+\-]?=(?!=)|\+\+|--)'
     for example in ('MCPWM0_FAIL012 |= 1;', 'MCPWM0_FAIL012=1;', 'MCPWM0_CNT0 = 0;'):

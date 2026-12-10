@@ -5,7 +5,7 @@
 #include "protection_fake_platform.h"
 
 static FakeSysTick clock_regs;
-static bool start_high=true, stop_high=true, complete;
+static bool stop_high=true, complete;
 static LksCurrentPwmEvent event;
 static unsigned stages;
 FakeAdc fake_adc;
@@ -19,14 +19,8 @@ bool lks_motor_pwm_boundary_irq(bool enable)
 }
 static bool invalid_sample;
 FakeSysTick *fake_systick(void) { return &clock_regs; }
-uint32_t GPIO_ReadInputDataBit(uint32_t port,uint32_t pin)
-{
-    assert(port==GPIO2);
-    return pin==GPIO_Pin_11 ? start_high : stop_high;
-}
-void GPIO_PinAFConfig(uint32_t p,uint32_t n,uint32_t af) { (void)p;(void)n;(void)af; }
-void GPIO_Init(uint32_t p,GPIO_InitTypeDef *g) { (void)p;(void)g; }
-void GPIO_StructInit(GPIO_InitTypeDef *g) { *g=(GPIO_InitTypeDef){0}; }
+bool board_stop_pressed(void) { return !stop_high; }
+void board_stop_init(void) {}
 void board_init_safe(void) {}
 void lks_uart_init(void) {}
 void diagnostic_init(DiagnosticSource source,uint32_t hz) { (void)source;(void)hz; }
@@ -147,17 +141,17 @@ int main(void)
     assert(!observed.frame_current && !observed.running);
     assert(!motor_request_clear());
     assert(fake_adc.IE==0u && MCPWM0_IE0==0u);
-    uint32_t stopped_samples=diag.sample_count;
+    uint32_t stopped_samples=sample_count;
     stop_high=true;
     pwm_boundary();
     motor_adc_irq();
     motor_runtime_poll();
-    assert(state==MOTOR_STOP && diag.sample_count==stopped_samples);
+    assert(state==MOTOR_STOP && sample_count==stopped_samples);
     assert(motor_request_clear());
     assert(state==MOTOR_IDLE && !fake.current.moe && !motor_request_start());
     pwm_boundary();
     adc_complete();
-    assert(diag.sample_count==stopped_samples+1u && !fake.current.moe);
+    assert(sample_count==stopped_samples+1u && !fake.current.moe);
     assert(motor_request_sector(0u,100u));
     stage_boundary();
     invalid_sample=true;

@@ -5,6 +5,7 @@
 #include "lks32mc07x_lib.h"
 #include "board_init.h"
 #include "../platform/lks32mc071/lks_clock.h"
+#include "../platform/lks32mc071/lks_motor_pwm.h"
 #include "../application/diagnostic/protocol_text.h"
 #include "../application/protection/protection_manager.h"
 #include "../platform/lks32mc071/lks_current_sample.h"
@@ -12,6 +13,137 @@
 
 #ifndef MOTOR_U_CMP_DIAG
 #error "Only isolated targets may link motor_isolated.c"
+#endif
+
+/* These register paths are restricted to isolated test binaries. */
+#define PRT_UNLOCK 0xDEADu
+#define PRT_LOCK 0xCAFEu
+static uint32_t LksProtection_MaskFailForIsolatedTuning(void)
+{
+    uint32_t key=LksProtection_EnterCritical();
+    uint32_t ok=0u;
+    const uint32_t mask=MCPWM0_FAIL012_FAIL1_EN_BIT | MCPWM0_FAIL012_MOE_BIT;
+    ProtectionSnapshot status;
+    LksProtection_Read(&status);
+    if (status.mcpwm_readable &&
+        !(MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT) &&
+        !(MCPWM0_TCLK & MCPWM0_TCLK_BASE_CNT0_EN_BIT)) {
+        MCPWM0_PRT=PRT_UNLOCK;
+        MCPWM0_FAIL012 &= ~MCPWM0_FAIL012_FAIL1_EN_BIT;
+        MCPWM0_PRT=PRT_LOCK;
+        ok=(MCPWM0_FAIL012 & mask)==0u;
+    }
+    LksProtection_ExitCritical(key);
+    return ok;
+}
+
+static uint32_t arm_isolated_fail0(bool timeout)
+{
+    ProtectionSnapshot snapshot;
+    uint32_t key=LksProtection_EnterCritical();
+    const uint32_t route=MCPWM0_FAIL012_FAIL0_SEL(timeout ? 2u : 1u) | MCPWM0_FAIL012_FAIL0_EN_BIT;
+    const uint32_t mask=MCPWM0_FAIL012_FAIL0_SEL_MASK | MCPWM0_FAIL012_FAIL0_EN_BIT |
+                        MCPWM0_FAIL012_FAIL0_POL_BIT | MCPWM0_FAIL012_MOE_BIT;
+    uint32_t armed=0u;
+    LksProtection_Read(&snapshot);
+    if (snapshot.config_valid && snapshot.raw_valid && !snapshot.raw && !snapshot.eif &&
+        !snapshot.moe && !(snapshot.tclk & MCPWM0_TCLK_BASE_CNT0_EN_BIT) &&
+        (timeout || ((SYS_AFE_REG5 & SYS_AnalogModule_CMP0) &&
+                     !(CMP->BLCWIN & 0x0fu) &&
+                     !(CMP->DATA & CMP_DATA_CMP0_RAW_DATA_BIT)))) {
+        MCPWM0_PRT=PRT_UNLOCK;
+        MCPWM0_FAIL012=(snapshot.fail012 & ~mask) | route;
+        __DSB();
+        MCPWM0_PRT=PRT_LOCK;
+        armed=(MCPWM0_FAIL012 & mask)==route;
+    }
+    LksProtection_ExitCritical(key);
+    return armed;
+}
+static uint32_t LksProtection_ArmIsolatedFail0(void)
+{
+    return arm_isolated_fail0(false);
+}
+
+static uint32_t LksProtection_ArmIsolatedTimeout(void)
+{
+    return arm_isolated_fail0(true);
+}
+
+static uint32_t LksProtection_ResetIsolatedTimeout(void)
+{
+    ProtectionSnapshot snapshot;
+    uint32_t key=LksProtection_EnterCritical();
+    uint32_t ok=0u;
+    const uint32_t mask=MCPWM0_FAIL012_FAIL0_SEL_MASK | MCPWM0_FAIL012_FAIL0_EN_BIT;
+    const uint32_t route=MCPWM0_FAIL012_FAIL0_SEL(2u) | MCPWM0_FAIL012_FAIL0_EN_BIT;
+    LksProtection_Read(&snapshot);
+    if (snapshot.mcpwm_readable && !snapshot.moe &&
+        !(snapshot.tclk & MCPWM0_TCLK_BASE_CNT0_EN_BIT) &&
+        (snapshot.fail012 & mask)==route && snapshot.eif==MCPWM0_EIF_FAIL0_IF_BIT) {
+        MCPWM0_PRT=PRT_UNLOCK;
+        MCPWM0_FAIL012=snapshot.fail012 & ~MCPWM0_FAIL012_FAIL0_EN_BIT;
+        __DSB();
+        if (!(MCPWM0_FAIL012 & MCPWM0_FAIL012_FAIL0_EN_BIT)) {
+            /* Remove the latched source before clearing the event. */
+            CLU->CF |= CL0_CF0_C0RST_BIT;
+            __DSB();
+            MCPWM0_EIF=MCPWM0_EIF_FAIL0_IF_BIT;
+            __DSB();
+            for (unsigned wait=0; wait<64u && MCPWM0_EIF==MCPWM0_EIF_FAIL0_IF_BIT;
+                 ++wait) __NOP();
+            ok=MCPWM0_EIF==0u;
+        }
+        MCPWM0_PRT=PRT_LOCK;
+    }
+    LksProtection_ExitCritical(key);
+    return ok;
+}
+
+#ifdef MOTOR_VGS_DIAG
+static uint32_t LksProtection_StartIsolatedUn(void)
+{
+    ProtectionSnapshot before;
+    uint32_t key=LksProtection_EnterCritical();
+    uint32_t rejection=0u;
+    const uint32_t timer_enable=1u<<31;
+    LksProtection_Read(&before);
+    if (!before.mcpwm_readable || before.moe || before.eif ||
+        before.fail012!=0x0630u || (before.ch_def & 63u)!=0x15u ||
+        (before.ch_mask & 63u)!=63u || before.auen || (before.sdcfg & 0x70u) ||
+        (before.tclk & 0x47u)!=4u) rejection=1u;
+    else if (LksProtection_P0ReadRaw()!=0u ||
+             !GPIO_ReadInputDataBit(GPIO2,GPIO_Pin_12)) rejection=2u;
+    else if ((UTIMER0->CFG & timer_enable) || UTIMER0->CMP0!=4800u ||
+             UTIMER0->CNT!=0u || !(CLU->EN & CL0_EN0_C0EN_BIT)) rejection=3u;
+    else {
+        /* Complete pad setup with MOE off. Only UN is routed. */
+        board_pwm_inputs_off();
+        MCPWM0_PRT=PRT_UNLOCK;
+        MCPWM0_IO01=IO_LOW_SIDE_ON | (IO_PAIR_OFF<<8);
+        MCPWM0_PRT=PRT_LOCK;
+        GPIO_PinAFConfig(GPIO1,GPIO_PinSource_5,AF3_MCPWM);
+        if (MCPWM0_EIF || LksProtection_P0ReadRaw()!=0u ||
+            !GPIO_ReadInputDataBit(GPIO2,GPIO_Pin_12)) rejection=4u;
+        else {
+            TIM_TimerCmd(UTIMER0,ENABLE);
+            __DSB();
+            if (!(UTIMER0->CFG & timer_enable) || UTIMER0->CNT>=1200u ||
+                MCPWM0_EIF || !GPIO_ReadInputDataBit(GPIO2,GPIO_Pin_12)) rejection=5u;
+            else {
+                MCPWM0_PRT=PRT_UNLOCK;
+                MCPWM0_TCLK |= MCPWM0_TCLK_BASE_CNT0_EN_BIT;
+                MCPWM0_FAIL012 |= MCPWM0_FAIL012_MOE_BIT;
+                __DSB();
+                MCPWM0_PRT=PRT_LOCK;
+                if (!(MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT)) rejection=6u;
+            }
+        }
+    }
+    LksProtection_ExitCritical(key);
+    return rejection;
+}
+
 #endif
 
 static bool stopped(void) { return GPIO_ReadInputDataBit(GPIO2,GPIO_Pin_12)==0u; }
