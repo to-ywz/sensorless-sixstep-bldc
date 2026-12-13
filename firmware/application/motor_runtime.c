@@ -50,7 +50,7 @@ static void record_sample_fault(uint32_t reason, int16_t tick)
 }
 
 enum { STOP_REQUEST=1, STOP_INPUT, STOP_SCHEDULER, STOP_STAGE_TIMEOUT,
-       STOP_PROTECTION, STOP_SAMPLING, STOP_STAGE_REJECTED, STOP_STARTUP };
+       STOP_PROTECTION, STOP_SAMPLING, STOP_STAGE_REJECTED, STOP_STARTUP, STOP_FIXED_TIMEOUT };
 
 static void stop_with_reason(uint32_t reason, uint32_t detail)
 {
@@ -72,7 +72,19 @@ void motor_stop_status(uint32_t *reason, uint32_t *detail)
 }
 static bool start_sampling(void);
 
-static bool active(void) { return state==MOTOR_STARTUP || state==MOTOR_RUN; }
+static bool active(void)
+{
+    return state==MOTOR_STARTUP || state==MOTOR_RUN || state==MOTOR_FIXED_SECTOR;
+}
+
+/** Stop the finite hold when the software time budget expires, including across wrap. */
+static bool fixed_sector_expired(uint32_t now)
+{
+    if (state!=MOTOR_FIXED_SECTOR || now-startup_at<parameters.start_timeout_ticks)
+        return false;
+    stop_with_reason(STOP_FIXED_TIMEOUT,now-startup_at);
+    return true;
+}
 
 /** A valid frame must belong to the applied sector and include its sink phase. */
 static bool sample_usable(void)
@@ -145,7 +157,8 @@ bool motor_request_clear(void)
     return true;
 }
 
-bool motor_request_start(void)
+/** Serialize the start gate and state publication with PWM/ADC events. */
+static bool request_start(MotorState next_state, uint8_t expected_sector)
 {
     ProtectionSnapshot safety;
     uint32_t key=LksProtection_EnterCritical();
@@ -153,11 +166,17 @@ bool motor_request_start(void)
     bool ready=state==MOTOR_IDLE && !pending && !board_stop_pressed() &&
                safety.hardware_qualified && applied_duty && applied_duty<=parameters.max_duty_permille &&
                parameters.start_timeout_ticks && sample_usable();
+    if (next_state==MOTOR_FIXED_SECTOR &&
+        (expected_sector>=6u || expected_sector!=motor_applied_sector ||
+         !calibration.version || frame.calibration_version!=calibration.version)) {
+        ready=false;
+    }
     if (ready) {
+        uint32_t started_at=motor_clock();
         ready=Protection_RequestRun()==PROTECTION_OK && Cbc_Run(&cbc,true);
         if (ready && !board_stop_pressed()) {
-            startup_at=motor_clock();
-            state=MOTOR_STARTUP;
+            startup_at=next_state==MOTOR_FIXED_SECTOR ? started_at : motor_clock();
+            state=next_state;
         } else {
             ready=false;
             motor_request_stop();
@@ -167,13 +186,24 @@ bool motor_request_start(void)
     return ready;
 }
 
+bool motor_request_start(void)
+{
+    return request_start(MOTOR_STARTUP,0u);
+}
+
+bool motor_request_fixed_sector(uint8_t expected_sector)
+{
+    return request_start(MOTOR_FIXED_SECTOR,expected_sector);
+}
+
 bool motor_request_sector(uint8_t next, uint16_t duty)
 {
     SixstepState phases;
     if (!sixstep_get(next,&phases) || !sixstep_duty_valid(duty)) return false;
     uint32_t key=LksProtection_EnterCritical();
     bool accepted=!pending && adc_ready && state==MOTOR_IDLE && !board_stop_pressed();
-    if (active() && !pending && !resume_after_update && !board_stop_pressed() &&
+    if ((state==MOTOR_STARTUP || state==MOTOR_RUN) &&
+        !pending && !resume_after_update && !board_stop_pressed() &&
         duty && duty<=parameters.max_duty_permille && sample_usable()) {
         /* Use the manager to stop before reprogramming immediate output registers. */
         if (Protection_RequestStop()==PROTECTION_OK) {
@@ -219,7 +249,8 @@ static void apply_boundary(void)
 static bool finish_sample(LksCurrentPwmEvent event, uint32_t now)
 {
     bool timely=!event.boundary && !sampler.boundary_at_close && event.tick>=0 &&
-                sampler.trigger_closed_at-armed_at<4800u && now-armed_at<4800u;
+                sampler.trigger_closed_at-armed_at<MOTOR_PWM_COUNT_SPAN_TICKS &&
+                now-armed_at<MOTOR_PWM_COUNT_SPAN_TICKS;
     lks_current_finish(&sampler,cycle,timely,&frame);
     ++sample_count;
     frame_current=timely && frame.valid_mask!=0u;
@@ -241,11 +272,18 @@ static void service_pwm(void)
     if (!event.boundary) return;
     uint32_t now=motor_clock();
     lks_current_ack_pwm_event(event);
+    if (state==MOTOR_FIXED_SECTOR) {
+        if (board_stop_pressed()) {
+            stop_with_reason(STOP_INPUT,0u);
+            return;
+        }
+        if (fixed_sector_expired(now)) return;
+    }
     if (now-sample_at>=9602u) frame_current=false;
     if (sampler.pending && !finish_sample(event,now)) return;
     ++cycle;
     if (cycle-frame.pwm_cycle>1u) frame_current=false;
-    if (event.tick < -2400 || event.tick>=MOTOR_STAGE_LATEST) return;
+    if (event.tick < -MOTOR_PWM_HALF_PERIOD_TICKS || event.tick>=MOTOR_STAGE_LATEST) return;
     if (board_stop_pressed()) {
         stop_with_reason(STOP_INPUT,0u);
         return;
@@ -272,7 +310,7 @@ static void service_pwm(void)
         return;
     }
     event=lks_current_pwm_event();
-    if (event.tick>=0 || event.boundary || motor_clock()-armed_at>=4801u) {
+    if (event.tick>=0 || event.boundary || motor_clock()-armed_at>=MOTOR_PWM_PERIOD_TICKS) {
         record_sample_fault(4u,event.tick);
         lks_current_cancel(&sampler);
         return;
@@ -355,6 +393,10 @@ static void motor_state_task(void)
     }
     uint32_t key=LksProtection_EnterCritical();
     uint32_t now=motor_clock();
+    if (fixed_sector_expired(now)) {
+        LksProtection_ExitCritical(key);
+        return;
+    }
     if (state==MOTOR_STARTUP && now-startup_at>=parameters.start_timeout_ticks)
         stop_with_reason(STOP_STARTUP,now-startup_at);
     else if (active() && resume_after_update && now-queued_at>=STATE_PERIOD_TICKS)

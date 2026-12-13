@@ -6,7 +6,10 @@
 #define MOTOR_RUNTIME_H
 #include <stdint.h>
 #include <stdbool.h>
-typedef enum { MOTOR_INIT, MOTOR_IDLE, MOTOR_STARTUP, MOTOR_RUN, MOTOR_STOP, MOTOR_FAULT } MotorState;
+typedef enum {
+    MOTOR_INIT, MOTOR_IDLE, MOTOR_STARTUP, MOTOR_RUN, MOTOR_STOP, MOTOR_FAULT,
+    MOTOR_FIXED_SECTOR
+} MotorState;
 typedef struct {
     uint8_t pole_pairs;
     uint16_t max_duty_permille;
@@ -20,6 +23,12 @@ uint32_t motor_clock(void);
 /* Foreground owner only. Requests are discarded at STOP or fault. */
 bool motor_request_sector(uint8_t sector, uint16_t duty_permille);
 bool motor_request_start(void);
+/** Energize the expected, already staged sector through the normal protection gate.
+ * @param[in] expected_sector Applied sector, 0 to 5.
+ * @return True only when the finite excitation was accepted.
+ * @note Foreground only. Uses the configured startup timeout as a software limit.
+ */
+bool motor_request_fixed_sector(uint8_t expected_sector);
 void motor_request_stop(void);
 bool motor_request_clear(void);
 /** Initialize the controller after safe board and clock setup. */

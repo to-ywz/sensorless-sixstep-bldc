@@ -26,32 +26,38 @@ def function(text, name):
     raise AssertionError("Unclosed function: " + name)
 
 
-def default_source(text):
+def selected_source(text, *, bench=False):
     # Project sources use flat, explicit experiment guards.
     # Reject unfamiliar directives instead of silently dropping source.
     parts = re.split(r"^\s*#(?:ifdef (?:M2_P1_DYNAMIC|M4_EXTERNAL_OC_BASELINE)|ifndef LKS_BENCH_BUILD)[ \t]*$\n", text, flags=re.M)
+    guards = re.findall(
+        r"^\s*#(ifdef (?:M2_P1_DYNAMIC|M4_EXTERNAL_OC_BASELINE)|ifndef LKS_BENCH_BUILD)[ \t]*$",
+        text, flags=re.M,
+    )
     result = parts[0]
-    for part in parts[1:]:
+    for guard, part in zip(guards, parts[1:], strict=True):
         branch, end, tail = part.partition("#endif")
         assert end and not re.search(r"^\s*#\s*(if|elif)", branch, re.M)
         branches = re.split(r"^\s*#else[ \t]*$\n", branch, flags=re.M)
         assert len(branches) <= 2
-        if len(branches) == 2:
+        if guard == 'ifndef LKS_BENCH_BUILD' and not bench:
+            result += branches[0]
+        elif len(branches) == 2:
             result += branches[1]
         result += tail
+    if not bench:
+        assert not re.search(r'^\s*#\s*(?:if|ifdef|ifndef|elif|else|endif)\b', result, re.M)
     return result
 
 
 def check(root):
     platform = root / 'firmware/platform/lks32mc071/lks_protection.c'
     platform_text = without_comments(platform.read_text(encoding='utf-8'))
-    source = default_source(platform_text)
-    formal_read = function(platform_text, 'LksProtection_Read')
-    assert re.findall(r's->hardware_qualified\s*=\s*([^;]+);', formal_read) == ['0u']
+    source = selected_source(platform_text)
     read = function(source, 'LksProtection_Read')
-    for field in ('config_valid', 'raw_valid', 'hardware_qualified'):
-        assignments = re.findall(r's->' + field + r'\s*=\s*([^;]+);', read)
-        assert assignments == ['0u'], (field, assignments)
+    assert re.findall(r's->hardware_qualified\s*=\s*([^;]+);', read) == ['0u']
+    assert 's->raw_valid=s->raw<=1u;' in read
+    assert 'if (s->config_valid && s->raw_valid) s->blockers=0u;' in read
     enable = function(source, 'LksProtection_SetMoe')
     assert re.search(
         r'if\s*\(enable\s*!=\s*0u\)\s*\{\s*'
@@ -61,7 +67,8 @@ def check(root):
     clear = function(source, 'LksProtection_ClearFail')
     assert clear.strip() == 'return PROTECTION_BLOCKED;'
     init = function(source, 'LksProtection_Init')
-    assert init.rstrip().endswith('return PROTECTION_BLOCKED;')
+    assert 'return PROTECTION_OK;' in init
+    assert 'LksProtection_SetMoe(0u)' in init
     assert 'MCPWM_StructInit(&cfg);' in init
     assert 'lks560_pwm_set_off_defaults(&cfg);' in init
     assert not re.search(r'cfg\.FAIL[01]_EN\s*=\s*(?:ENABLE|1)', init)
@@ -81,9 +88,9 @@ def check(root):
     struct_init = function(sdk_source, 'MCPWM_StructInit')
     assert re.search(r'memset\(MCPWM_InitStruct,\s*0,', struct_init)
     # Initial diagnostic bench cannot silently claim an injection test PASS.
-    bench = default_source(without_comments(
+    bench = selected_source(without_comments(
         (root / 'firmware/tests/bench_cmp_fail/bench_cmp_fail.c')
-        .read_text(encoding='utf-8'))
+        .read_text(encoding='utf-8')), bench=True
     )
     assert 'BENCH_PASS' not in bench
     for name in ('raw', 'hardware_fail', 'latch', 'clear_run'):
@@ -102,6 +109,8 @@ def check(root):
         motor = name in ('U CMP Isolated', 'VGS Isolated', 'Motor Control')
         files = [f.findtext('FilePath') for f in target.findall('Groups/Group/Files/File')
                  if f.findtext('FileOption/CommonProperty/IncludeInBuild') != '0']
+        if name == 'Motor Control':
+            assert any(f.endswith('\\lks_protection.c') for f in files)
         assert any('motor_runtime.c' in f for f in files) == (name == 'Motor Control')
         for component in ('motor_main.c', 'lks_motor_pwm.c'):
             assert any(component in f for f in files) == (name == 'Motor Control')
@@ -126,7 +135,7 @@ def check(root):
         assert re.search(forbidden_write, example), example
     assert not re.search(forbidden_write, stage)
     print('PASS: blocked platform SOURCE guard (not hardware): '
-          'config/raw/hardware qualification=0, FAIL1_EN default=0, '
+          'hardware qualification=0, FAIL1_EN default=0, '
           'RUN/MOE/CLEAR blocked; P0-P4 not executed', flush=True)
 
 

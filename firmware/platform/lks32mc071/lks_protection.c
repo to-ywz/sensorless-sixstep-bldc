@@ -10,6 +10,7 @@
 #include "lks_protection.h"
 #include <string.h>
 #include "board_init.h"
+#include "lks_motor_pwm.h"
 
 #ifdef M2_P1_DYNAMIC
 static uint32_t p1_prepared;
@@ -187,7 +188,7 @@ ProtectionResult LksProtection_Init(ProtectionSnapshot *boot)
     cfg.CH0N_SCTRLN=cfg.CH1N_SCTRLN=cfg.CH2N_SCTRLN=MCPWM0_LOW_LEVEL;
 #endif
 #ifndef LKS_BENCH_BUILD
-    cfg.TH0=2400u;
+    cfg.TH0=MOTOR_PWM_HALF_PERIOD_TICKS;
     cfg.CH0_PS=cfg.CH1_PS=cfg.CH2_PS=ENABLE;
     cfg.CH0_NS=cfg.CH1_NS=cfg.CH2_NS=ENABLE;
     cfg.CH0N_Polarity_INV=cfg.CH1N_Polarity_INV=cfg.CH2N_Polarity_INV=ENABLE;
