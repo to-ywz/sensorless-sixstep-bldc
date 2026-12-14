@@ -7,9 +7,11 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "../motor/startup/align.h"
+#include "../motor/startup/startup_ramp.h"
 typedef enum {
     MOTOR_INIT, MOTOR_IDLE, MOTOR_STARTUP, MOTOR_RUN, MOTOR_STOP, MOTOR_FAULT,
-    MOTOR_FIXED_SECTOR, MOTOR_ALIGN, MOTOR_OPEN_LOOP
+    MOTOR_FIXED_SECTOR, MOTOR_ALIGN, MOTOR_OPEN_LOOP,
+    MOTOR_AUTO_ALIGN, MOTOR_AUTO_OPEN, MOTOR_RAMP_UP, MOTOR_OPEN_LOOP_READY
 } MotorState;
 typedef struct {
     uint8_t pole_pairs;
@@ -38,6 +40,10 @@ bool motor_request_align(void);
  * The interval is in core clock ticks. The existing startup timeout limits the run.
  */
 bool motor_request_open_loop(uint8_t expected_sector, uint32_t interval_ticks);
+/** Configure the electrical frequency ramp while disarmed. */
+bool motor_configure_startup_ramp(const MotorStartupRamp *ramp);
+/** Explicitly start the configured automatic startup from the staged ALIGN sector. */
+bool motor_request_auto_start(void);
 void motor_request_stop(void);
 bool motor_request_clear(void);
 /** Initialize the controller after safe board and clock setup. */

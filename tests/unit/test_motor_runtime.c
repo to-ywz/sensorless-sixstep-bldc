@@ -209,6 +209,185 @@ static void check_open_loop(void)
     assert(motor_configure(&align_limits));
 }
 
+/** Run a full sequence using elapsed time and the same entry points as firmware. */
+static void check_open_loop_on_clock(void)
+{
+    const uint32_t interval=OPEN_MIN_INTERVAL_TICKS;
+    const uint32_t period=MOTOR_PWM_PERIOD_TICKS;
+    const MotorParameters limits={1u,300u,200u,6u*OPEN_MIN_INTERVAL_TICKS+STATE_PERIOD_TICKS};
+    const MotorParameters align_limits={1u,300u,200u,192000u};
+    static const uint8_t expected[]={4u,5u,0u,1u,2u,3u};
+    uint32_t elapsed=0u, next_t0=period, next_adc=period+period/2u;
+    uint32_t next_poll=STATE_PERIOD_TICKS, observed=0u, queued=0u, energized=0u;
+    uint32_t queued_at_elapsed=0u, applied_at_elapsed=0u;
+    uint32_t reason,detail;
+    assert(motor_configure(&limits));
+    calibration.version=1u;
+    align_ready();
+    uint32_t epoch=motor_clock();
+    const unsigned calls_before=task_states[0].calls;
+    const unsigned overruns_before=task_states[0].overruns;
+    const unsigned base_enables=fake.enable_calls;
+    for (unsigned i=0;i<sizeof task_states/sizeof task_states[0];++i) {
+        fixed_task_enable(&motor_tasks[i],&task_states[i],epoch,false);
+        fixed_task_enable(&motor_tasks[i],&task_states[i],epoch,true);
+    }
+    assert(motor_request_open_loop(3u,interval));
+    while (elapsed<limits.start_timeout_ticks) {
+        uint32_t next=next_t0<next_adc ? next_t0 : next_adc;
+        if (next_poll<next) next=next_poll;
+        if (limits.start_timeout_ticks<next) next=limits.start_timeout_ticks;
+        clock_regs.VAL=(clock_regs.VAL-(next-elapsed))&0xffffffu;
+        elapsed=next;
+        assert(motor_clock()-epoch==elapsed);
+
+        if (elapsed==next_t0) {
+            bool was_pending=pending;
+            uint8_t previous_sector=motor_applied_sector;
+            assert(state==MOTOR_OPEN_LOOP);
+            event=(LksCurrentPwmEvent){.tick=-2000,.boundary=true};
+            motor_pwm_irq();
+            next_t0+=period;
+            if (!was_pending && pending) {
+                assert(queued<6u && requested_sector==expected[queued]);
+                uint32_t deadline=(queued+1u)*interval;
+                assert(elapsed>=deadline && elapsed-deadline<period);
+                assert(!fake.current.moe);
+                queued_at_elapsed=elapsed;
+                ++queued;
+            }
+            if (motor_applied_sector!=previous_sector) {
+                assert(observed<queued && motor_applied_sector==expected[observed]);
+                assert(elapsed-queued_at_elapsed==period && !fake.current.moe);
+                applied_at_elapsed=elapsed;
+                ++observed;
+            }
+            if (fake.enable_calls>base_enables+1u+energized) {
+                assert(energized<observed && fake.current.moe);
+                assert(elapsed-applied_at_elapsed==2u*period);
+                ++energized;
+            }
+        }
+        if (elapsed==next_adc) {
+            if (fake_adc.IE) {
+                event=(LksCurrentPwmEvent){.tick=20};
+                complete=true;
+                motor_adc_irq();
+                assert(!fake_adc.IE && frame_current && frame.sector==motor_applied_sector);
+            }
+            next_adc+=period;
+        }
+        if (elapsed==next_poll) {
+            motor_runtime_poll();
+            next_poll+=STATE_PERIOD_TICKS;
+        }
+        if (elapsed<limits.start_timeout_ticks) assert(state==MOTOR_OPEN_LOOP);
+    }
+    assert(queued==6u && observed==6u && energized==6u);
+    assert(task_states[0].calls-calls_before==limits.start_timeout_ticks/STATE_PERIOD_TICKS);
+    assert(task_states[0].overruns==overruns_before);
+    motor_stop_status(&reason,&detail);
+    assert(state==MOTOR_STOP && reason==STOP_STARTUP && detail==limits.start_timeout_ticks);
+    assert(!fake.current.moe && !pending && !resume_after_update && !fake_adc.IE && !MCPWM0_IE0);
+    unsigned stage_count=stages;
+    pwm_boundary();
+    motor_adc_irq();
+    motor_runtime_poll();
+    assert(stages==stage_count && fake.enable_calls==base_enables+7u && !fake.current.moe);
+    calibration.version=0u;
+    assert(motor_configure(&align_limits));
+    puts("M4 common clock: six deadlines, handoffs and periodic timeout PASS");
+}
+
+/** Advance one complete carrier period through the real runtime entry points. */
+static void auto_cycle(void)
+{
+    pwm_boundary();
+    motor_runtime_poll();
+    if (fake_adc.IE) adc_complete();
+    else clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+    clock_regs.VAL=(clock_regs.VAL-1u)&0xffffffu;
+    motor_runtime_poll();
+}
+
+static void check_auto_start(void)
+{
+    const MotorParameters limits={1u,300u,200u,5760000u};
+    const MotorParameters short_limits={1u,300u,200u,192000u};
+    const MotorAlignParameters align={3u,100u,12000u};
+    const MotorStartupRamp ramp={10u,16u,55u};
+    const MotorStartupRamp over_rate={10u,17u,55u};
+    const MotorStartupRamp decreasing={16u,10u,55u};
+    const MotorStartupRamp zero_duration={10u,16u,0u};
+    uint32_t reason,detail;
+
+    assert(startup_frequency(&ramp,0u)==1000u);
+    assert(startup_frequency(&ramp,11u)==1120u);
+    assert(startup_frequency(&ramp,55u)==1600u);
+    assert(startup_frequency(&ramp,UINT32_MAX)==1600u);
+    assert(startup_sector_ticks(STARTUP_TICK_SCALE,1120u)==714286u);
+    assert(motor_configure(&short_limits) && motor_configure_align(&align));
+    assert(!motor_configure_startup_ramp(&over_rate));
+    assert(!motor_configure_startup_ramp(&decreasing));
+    assert(!motor_configure_startup_ramp(&zero_duration));
+    assert(motor_configure_startup_ramp(&ramp));
+    calibration.version=1u;
+    align_ready();
+    assert(!motor_request_auto_start()); /* A short total budget denies ownership. */
+    assert(motor_configure(&limits));
+    for (unsigned i=0;i<sizeof task_states/sizeof task_states[0];++i) {
+        fixed_task_enable(&motor_tasks[i],&task_states[i],motor_clock(),false);
+        fixed_task_enable(&motor_tasks[i],&task_states[i],motor_clock(),true);
+    }
+    assert(motor_request_auto_start() && state==MOTOR_AUTO_ALIGN);
+    assert(!motor_configure_startup_ramp(&ramp) && !motor_request_sector(0u,100u));
+    uint32_t old_due=open_due, last_interval=open_interval;
+    unsigned queued=0, applied=0;
+    bool saw_open=false, saw_ramp=false, saw_ready=false, sped_up=false;
+    uint8_t previous_sector=3u;
+    for (unsigned i=0;i<1300u && state!=MOTOR_STOP;++i) {
+        auto_cycle();
+        assert(state!=MOTOR_FAULT);
+        if (motor_clock()-startup_at<align.hold_ticks)
+            assert(state==MOTOR_AUTO_ALIGN && motor_applied_sector==3u);
+        if (state==MOTOR_AUTO_OPEN) saw_open=true;
+        if (state==MOTOR_RAMP_UP) saw_ramp=true;
+        if (state==MOTOR_OPEN_LOOP_READY) {
+            assert(fake.current.moe || resume_after_update);
+            assert(open_interval==500000u);
+            saw_ready=true;
+        }
+        if (open_due!=old_due) {
+            assert(open_due-old_due==open_interval);
+            assert(open_interval>=OPEN_MIN_INTERVAL_TICKS && open_interval<=last_interval);
+            if (open_interval<last_interval) sped_up=true;
+            if (queued<2u) assert(open_interval==800000u);
+            last_interval=open_interval;
+            old_due=open_due;
+            ++queued;
+        }
+        if (motor_applied_sector!=previous_sector) {
+            assert(motor_applied_sector==(previous_sector+1u)%6u);
+            previous_sector=motor_applied_sector;
+            ++applied;
+        }
+    }
+    assert(saw_open && saw_ramp && saw_ready && sped_up && queued==applied);
+    motor_stop_status(&reason,&detail);
+    assert(state==MOTOR_STOP && reason==STOP_STARTUP &&
+        detail>=limits.start_timeout_ticks && !fake.current.moe && !pending);
+
+    align_ready();
+    assert(motor_request_auto_start());
+    stop_high=false;
+    auto_cycle();
+    stop_high=true;
+    assert(state==MOTOR_STOP && !fake.current.moe && !pending);
+    calibration.version=0u;
+    assert(motor_configure(&short_limits));
+    puts("M5 auto startup: ALIGN, initial dwell, acceleration, READY, STOP and budget PASS");
+}
+
 int main(void)
 {
     const MotorParameters limits={1u,300u,200u,192000u};
@@ -300,6 +479,8 @@ int main(void)
     motor_runtime_poll();
     assert(motor_overrun_status().interval_ticks==frozen.interval_ticks);
     check_open_loop();
+    check_open_loop_on_clock();
+    check_auto_start();
     check_alignment();
     Fake_AssertBalanced();
     puts("Formal motor IRQ, STOP race, fault, sample snapshot and overrun PASS");

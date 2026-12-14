@@ -130,7 +130,15 @@ static bool motor_control(void)
         accepted=motor_state()==MOTOR_STOP;
     } else if (!strcmp(line,"START")) accepted=motor_request_start();
     else if (!strcmp(line,"ALIGN")) accepted=motor_request_align();
-    else if (!strncmp(line,"OPEN ",5u)) {
+    else if (!strcmp(line,"AUTOSTART")) accepted=motor_request_auto_start();
+    else if (!strncmp(line,"RAMP ",5u)) {
+        accepted=false;
+        if (arguments(line+4,values,3u) && values[0]<=UINT8_MAX &&
+            values[1]<=UINT8_MAX && values[2]<=UINT16_MAX) {
+            MotorStartupRamp ramp={(uint8_t)values[0],(uint8_t)values[1],(uint16_t)values[2]};
+            accepted=motor_configure_startup_ramp(&ramp);
+        }
+    } else if (!strncmp(line,"OPEN ",5u)) {
         accepted=arguments(line+4,values,2u) && values[0]<6u &&
             clock_hz>=1000u && values[1]<=0x7fffffffu/(clock_hz/1000u) &&
             motor_request_open_loop((uint8_t)values[0],values[1]*(clock_hz/1000u));
@@ -190,6 +198,7 @@ static void command(void)
         reply("START | STOP | STOPWHY | IDLE | CLEAR | PWM sector duty_permille\r\n");
         reply("FIXED sector | ALIGN | ALIGNCFG sector duty_permille hold_ms\r\n");
         reply("OPEN sector interval_ms\r\n");
+        reply("AUTOSTART | RAMP initial_hz target_hz ramp_ms\r\n");
         reply("LIMITS pole_pairs duty_permille current_mA timeout_ms\r\n");
 #endif
         break;
