@@ -92,6 +92,71 @@ static void stage_boundary(void)
     pwm_boundary();
 }
 
+/** Stage a calibrated sample via the normal PWM and ADC hooks. */
+static void align_ready(void)
+{
+    assert(motor_request_clear());
+    assert(motor_request_sector(3u,100u));
+    stage_boundary();
+    adc_complete();
+    frame.calibration_version=calibration.version;
+}
+static void check_alignment(void)
+{
+    const MotorAlignParameters profile={3u,100u,12000u};
+    const MotorAlignParameters invalid={6u,100u,12000u};
+    uint32_t reason,detail;
+    assert(align_result(5u,UINT32_MAX-4u,10u,20u)==ALIGN_COMPLETE);
+    assert(align_result(15u,UINT32_MAX-4u,10u,20u)==ALIGN_TIMEOUT);
+    assert(!motor_configure_align(&invalid));
+    assert(motor_configure_align(&profile));
+    assert(!motor_request_align());
+    align_ready();
+    assert(!motor_request_align()); /* No calibration. */
+    calibration.version=1u;
+    frame.calibration_version=1u;
+    fake.current.hardware_qualified=0u;
+    assert(!motor_request_align());
+    fake.current.hardware_qualified=1u;
+    assert(motor_request_align() && state==MOTOR_ALIGN && fake.current.moe);
+    assert(!motor_configure_align(&profile) && !motor_request_sector(3u,120u));
+    clock_regs.VAL=(clock_regs.VAL-profile.hold_ticks)&0xffffffu;
+    pwm_boundary();
+    motor_stop_status(&reason,&detail);
+    assert(state==MOTOR_STOP && !fake.current.moe && reason==STOP_ALIGN_COMPLETE);
+    assert(!motor_request_align());
+
+    align_ready();
+    assert(motor_request_align());
+    stop_high=false;
+    pwm_boundary();
+    stop_high=true;
+    motor_stop_status(&reason,&detail);
+    assert(state==MOTOR_STOP && !fake.current.moe && reason==STOP_INPUT);
+
+    align_ready();
+    assert(motor_request_align());
+    clock_regs.VAL=(clock_regs.VAL-parameters.start_timeout_ticks)&0xffffffu;
+    motor_state_task();
+    motor_stop_status(&reason,&detail);
+    assert(state==MOTOR_STOP && !fake.current.moe && reason==STOP_ALIGN_TIMEOUT);
+
+    align_ready();
+    assert(motor_request_align());
+    invalid_sample=true;
+    pwm_boundary();
+    adc_complete();
+    invalid_sample=false;
+    motor_stop_status(&reason,&detail);
+    assert(state==MOTOR_STOP && !fake.current.moe && reason==STOP_SAMPLING);
+
+    align_ready();
+    assert(motor_request_align());
+    fake.current.eif=FAKE_FAIL1;
+    motor_state_task();
+    assert(state==MOTOR_FAULT && !fake.current.moe);
+}
+
 int main(void)
 {
     const MotorParameters limits={1u,300u,200u,192000u};
@@ -182,6 +247,7 @@ int main(void)
     assert(frozen.valid && frozen.interval_ticks>=detail);
     motor_runtime_poll();
     assert(motor_overrun_status().interval_ticks==frozen.interval_ticks);
+    check_alignment();
     Fake_AssertBalanced();
     puts("Formal motor IRQ, STOP race, fault, sample snapshot and overrun PASS");
     return 0;

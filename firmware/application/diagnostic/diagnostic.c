@@ -129,7 +129,16 @@ static bool motor_control(void)
         motor_request_stop();
         accepted=motor_state()==MOTOR_STOP;
     } else if (!strcmp(line,"START")) accepted=motor_request_start();
-    else if (!strncmp(line,"FIXED ",6u)) {
+    else if (!strcmp(line,"ALIGN")) accepted=motor_request_align();
+    else if (!strncmp(line,"ALIGNCFG ",9u)) {
+        accepted=false;
+        if (arguments(line+8,values,3u) && values[0]<6u && values[1]<=1000u &&
+            clock_hz>=1000u && values[2]<=0x7fffffffu/(clock_hz/1000u)) {
+            MotorAlignParameters profile={(uint8_t)values[0],(uint16_t)values[1],
+                                          values[2]*(clock_hz/1000u)};
+            accepted=motor_configure_align(&profile);
+        }
+    } else if (!strncmp(line,"FIXED ",6u)) {
         accepted=arguments(line+5,values,1u) && values[0]<6u &&
                  motor_request_fixed_sector((uint8_t)values[0]);
     } else if (!strcmp(line,"IDLE")) accepted=motor_state()==MOTOR_STOP && motor_request_clear();
@@ -175,13 +184,13 @@ static void command(void)
 #ifndef BENCH_DEBUG_UART
         reply("GROUP BASIC | CURRENT | STARTUP\r\n");
         reply("START | STOP | STOPWHY | IDLE | CLEAR | PWM sector duty_permille\r\n");
-        reply("FIXED sector\r\n");
+        reply("FIXED sector | ALIGN | ALIGNCFG sector duty_permille hold_ms\r\n");
         reply("LIMITS pole_pairs duty_permille current_mA timeout_ms\r\n");
 #endif
         break;
     case DIAG_VERSION:
 #ifndef BENCH_DEBUG_UART
-        reply("V0.3.0-dev V03-M2-review01 JustFloat-M5/1\r\n");
+        reply("V0.3.0-dev V03-M2-offline01 JustFloat-M5/1\r\n");
 #else
         reply("V0.2 DEBUG-01 JustFloat-M3/1\r\n");
 #endif

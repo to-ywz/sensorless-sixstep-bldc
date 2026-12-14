@@ -50,7 +50,9 @@ static void record_sample_fault(uint32_t reason, int16_t tick)
 }
 
 enum { STOP_REQUEST=1, STOP_INPUT, STOP_SCHEDULER, STOP_STAGE_TIMEOUT,
-       STOP_PROTECTION, STOP_SAMPLING, STOP_STAGE_REJECTED, STOP_STARTUP, STOP_FIXED_TIMEOUT };
+       STOP_PROTECTION, STOP_SAMPLING, STOP_STAGE_REJECTED, STOP_STARTUP, STOP_FIXED_TIMEOUT,
+       STOP_ALIGN_COMPLETE, STOP_ALIGN_TIMEOUT };
+static MotorAlignParameters align_profile;
 
 static void stop_with_reason(uint32_t reason, uint32_t detail)
 {
@@ -74,7 +76,7 @@ static bool start_sampling(void);
 
 static bool active(void)
 {
-    return state==MOTOR_STARTUP || state==MOTOR_RUN || state==MOTOR_FIXED_SECTOR;
+    return state==MOTOR_STARTUP || state==MOTOR_RUN || state==MOTOR_FIXED_SECTOR || state==MOTOR_ALIGN;
 }
 
 /** Stop the finite hold when the software time budget expires, including across wrap. */
@@ -83,6 +85,18 @@ static bool fixed_sector_expired(uint32_t now)
     if (state!=MOTOR_FIXED_SECTOR || now-startup_at<parameters.start_timeout_ticks)
         return false;
     stop_with_reason(STOP_FIXED_TIMEOUT,now-startup_at);
+    return true;
+}
+
+/** Stop after alignment without automatically starting a commutation sequence. */
+static bool alignment_expired(uint32_t now)
+{
+    if (state!=MOTOR_ALIGN) return false;
+    MotorAlignResult result=align_result(now,startup_at,align_profile.hold_ticks,
+                                        parameters.start_timeout_ticks);
+    if (result==ALIGN_HOLDING) return false;
+    stop_with_reason(result==ALIGN_COMPLETE ? STOP_ALIGN_COMPLETE : STOP_ALIGN_TIMEOUT,
+                     now-startup_at);
     return true;
 }
 
@@ -166,16 +180,19 @@ static bool request_start(MotorState next_state, uint8_t expected_sector)
     bool ready=state==MOTOR_IDLE && !pending && !board_stop_pressed() &&
                safety.hardware_qualified && applied_duty && applied_duty<=parameters.max_duty_permille &&
                parameters.start_timeout_ticks && sample_usable();
-    if (next_state==MOTOR_FIXED_SECTOR &&
+    if ((next_state==MOTOR_FIXED_SECTOR || next_state==MOTOR_ALIGN) &&
         (expected_sector>=6u || expected_sector!=motor_applied_sector ||
          !calibration.version || frame.calibration_version!=calibration.version)) {
         ready=false;
     }
+    if (next_state==MOTOR_ALIGN &&
+        (!align_valid(&align_profile,parameters.start_timeout_ticks) ||
+         applied_duty!=align_profile.duty_permille)) ready=false;
     if (ready) {
         uint32_t started_at=motor_clock();
         ready=Protection_RequestRun()==PROTECTION_OK && Cbc_Run(&cbc,true);
         if (ready && !board_stop_pressed()) {
-            startup_at=next_state==MOTOR_FIXED_SECTOR ? started_at : motor_clock();
+            startup_at=next_state==MOTOR_STARTUP ? motor_clock() : started_at;
             state=next_state;
         } else {
             ready=false;
@@ -194,6 +211,22 @@ bool motor_request_start(void)
 bool motor_request_fixed_sector(uint8_t expected_sector)
 {
     return request_start(MOTOR_FIXED_SECTOR,expected_sector);
+}
+
+bool motor_configure_align(const MotorAlignParameters *profile)
+{
+    uint32_t key=LksProtection_EnterCritical();
+    bool valid=(state==MOTOR_STOP || state==MOTOR_IDLE) && !pending &&
+        align_valid(profile,parameters.start_timeout_ticks) &&
+        profile->duty_permille<=parameters.max_duty_permille;
+    if (valid) align_profile=*profile;
+    LksProtection_ExitCritical(key);
+    return valid;
+}
+
+bool motor_request_align(void)
+{
+    return request_start(MOTOR_ALIGN,align_profile.sector);
 }
 
 bool motor_request_sector(uint8_t next, uint16_t duty)
@@ -272,12 +305,12 @@ static void service_pwm(void)
     if (!event.boundary) return;
     uint32_t now=motor_clock();
     lks_current_ack_pwm_event(event);
-    if (state==MOTOR_FIXED_SECTOR) {
+    if (state==MOTOR_FIXED_SECTOR || state==MOTOR_ALIGN) {
         if (board_stop_pressed()) {
             stop_with_reason(STOP_INPUT,0u);
             return;
         }
-        if (fixed_sector_expired(now)) return;
+        if (fixed_sector_expired(now) || alignment_expired(now)) return;
     }
     if (now-sample_at>=9602u) frame_current=false;
     if (sampler.pending && !finish_sample(event,now)) return;
@@ -393,7 +426,7 @@ static void motor_state_task(void)
     }
     uint32_t key=LksProtection_EnterCritical();
     uint32_t now=motor_clock();
-    if (fixed_sector_expired(now)) {
+    if (fixed_sector_expired(now) || alignment_expired(now)) {
         LksProtection_ExitCritical(key);
         return;
     }

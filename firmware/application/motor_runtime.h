@@ -6,9 +6,10 @@
 #define MOTOR_RUNTIME_H
 #include <stdint.h>
 #include <stdbool.h>
+#include "../motor/startup/align.h"
 typedef enum {
     MOTOR_INIT, MOTOR_IDLE, MOTOR_STARTUP, MOTOR_RUN, MOTOR_STOP, MOTOR_FAULT,
-    MOTOR_FIXED_SECTOR
+    MOTOR_FIXED_SECTOR, MOTOR_ALIGN
 } MotorState;
 typedef struct {
     uint8_t pole_pairs;
@@ -29,6 +30,10 @@ bool motor_request_start(void);
  * @note Foreground only. Uses the configured startup timeout as a software limit.
  */
 bool motor_request_fixed_sector(uint8_t expected_sector);
+/** Set the alignment profile while stopped or idle. Times use motor_clock ticks. */
+bool motor_configure_align(const MotorAlignParameters *profile);
+/** Start alignment on a matching staged profile using the standard protection gate. */
+bool motor_request_align(void);
 void motor_request_stop(void);
 bool motor_request_clear(void);
 /** Initialize the controller after safe board and clock setup. */
@@ -38,7 +43,7 @@ void motor_runtime_poll(void);
 /** Return the foreground-owned motor state. */
 MotorState motor_state(void);
 /** Apply a complete limit set while disarmed. Zero defaults block START.
- *  Alignment uses motor_request_sector and motor_request_start on the foreground owner.
+ *  Alignment uses the same duty, current and timeout limits.
  */
 bool motor_configure(const MotorParameters *parameters);
 /** Copy the first stop reason and its detail for the current session. */
