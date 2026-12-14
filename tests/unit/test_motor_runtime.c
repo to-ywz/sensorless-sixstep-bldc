@@ -1,6 +1,7 @@
 /* Formal foreground and ISR paths with simulated timing, STOP and ADC events. */
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include "../../firmware/application/motor_runtime.c"
 #include "protection_fake_platform.h"
 
@@ -310,6 +311,46 @@ static void auto_cycle(void)
     motor_runtime_poll();
 }
 
+/** Decode the little-endian binary32 field that the receiver sees. */
+static float startup_wire(const DiagnosticSnapshot *view, unsigned channel)
+{
+    uint8_t b[4];
+    float value;
+    justfloat_startup_channel(b,view,channel,0x1000001u,MOTOR_CLOCK_HZ);
+    uint32_t bits=(uint32_t)b[0] | (uint32_t)b[1]<<8 |
+                  (uint32_t)b[2]<<16 | (uint32_t)b[3]<<24;
+    memcpy(&value,&bits,sizeof value);
+    return value;
+}
+
+static void check_startup_encoding(void)
+{
+    DiagnosticSnapshot view={0};
+    view.motor_state=MOTOR_RAMP_UP;
+    view.applied_sector=3;
+    view.applied_duty_permille=200;
+    view.command_centihz=1250;
+    view.sector_interval_ticks=640000;
+    view.phase_elapsed_ticks=48000;
+    view.startup_elapsed_ticks=96000;
+    view.stop_reason=STOP_SAMPLING;
+    view.stop_detail=5;
+    view.running=true;
+    view.startup_current_valid=true;
+    view.frame.valid_mask=1;
+    view.frame.phase[0].microamps=-500000;
+    const float expected[]={MOTOR_RAMP_UP,3,200,12.5f,13.333333f,-0.5f,0,0,
+                            1,1,STOP_SAMPLING,5,1,2,2,1};
+    for (unsigned i=0;i<16u;++i) {
+        float error=startup_wire(&view,i)-expected[i];
+        assert(error>-0.0001f && error<0.0001f);
+    }
+    view.command_centihz=0;
+    view.startup_current_valid=false;
+    assert(startup_wire(&view,3)==12.5f);
+    assert(startup_wire(&view,5)==0.0f && startup_wire(&view,8)==0.0f);
+}
+
 static void check_auto_start(void)
 {
     const MotorParameters limits={1u,300u,200u,5760000u};
@@ -341,6 +382,15 @@ static void check_auto_start(void)
     }
     assert(motor_request_auto_start() && state==MOTOR_AUTO_ALIGN);
     assert(!motor_configure_startup_ramp(&ramp) && !motor_request_sector(0u,100u));
+    DiagnosticSnapshot view;
+    snapshot(&view);
+    assert(view.motor_state==MOTOR_AUTO_ALIGN && view.applied_duty_permille==100);
+    assert(!view.sector_interval_ticks && !view.command_centihz);
+    assert(view.startup_current_valid);
+    frame.calibration_version=0;
+    snapshot(&view);
+    assert(!view.startup_current_valid);
+    frame.calibration_version=calibration.version;
     uint32_t old_due=open_due, last_interval=open_interval;
     unsigned queued=0, applied=0;
     bool saw_open=false, saw_ramp=false, saw_ready=false, sped_up=false;
@@ -355,6 +405,9 @@ static void check_auto_start(void)
         if (state==MOTOR_OPEN_LOOP_READY) {
             assert(fake.current.moe || resume_after_update);
             assert(open_interval==500000u);
+            snapshot(&view);
+            assert(view.command_centihz==1600 && view.sector_interval_ticks==500000u);
+            assert(view.startup_elapsed_ticks>view.phase_elapsed_ticks);
             saw_ready=true;
         }
         if (open_due!=old_due) {
@@ -376,6 +429,9 @@ static void check_auto_start(void)
     motor_stop_status(&reason,&detail);
     assert(state==MOTOR_STOP && reason==STOP_STARTUP &&
         detail>=limits.start_timeout_ticks && !fake.current.moe && !pending);
+    snapshot(&view);
+    assert(view.stop_reason==STOP_STARTUP && view.stop_detail==detail);
+    assert(!view.applied_duty_permille && !view.startup_current_valid && !view.running);
 
     align_ready();
     assert(motor_request_auto_start());
@@ -480,6 +536,7 @@ int main(void)
     assert(motor_overrun_status().interval_ticks==frozen.interval_ticks);
     check_open_loop();
     check_open_loop_on_clock();
+    check_startup_encoding();
     check_auto_start();
     check_alignment();
     Fake_AssertBalanced();

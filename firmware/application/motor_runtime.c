@@ -57,7 +57,7 @@ enum { OPEN_MIN_INTERVAL_TICKS=10u*STATE_PERIOD_TICKS };
 static uint32_t open_interval, open_due;
 static MotorAlignParameters align_profile;
 static MotorStartupRamp startup_ramp;
-static uint32_t ramp_at;
+static uint32_t ramp_at, startup_phase_at, startup_centihz;
 static bool ready_after_update;
 enum { STARTUP_TICK_SCALE=MOTOR_CLOCK_HZ/6u*100u,
        STARTUP_TICKS_PER_MS=MOTOR_CLOCK_HZ/1000u };
@@ -227,13 +227,15 @@ static bool request_start(MotorState next_state, uint8_t expected_sector, uint32
         ready=Protection_RequestRun()==PROTECTION_OK && Cbc_Run(&cbc,true);
         if (ready && !board_stop_pressed()) {
             startup_at=next_state==MOTOR_STARTUP ? motor_clock() : started_at;
+            startup_phase_at=startup_at;
+            startup_centihz=0u;
             if (next_state==MOTOR_OPEN_LOOP) {
                 open_interval=interval;
                 open_due=started_at+interval;
             }
             if (next_state==MOTOR_AUTO_ALIGN) {
-                open_interval=startup_sector_ticks(STARTUP_TICK_SCALE,
-                                      (uint32_t)startup_ramp.initial_hz*100u);
+                startup_centihz=(uint32_t)startup_ramp.initial_hz*100u;
+                open_interval=startup_sector_ticks(STARTUP_TICK_SCALE,startup_centihz);
                 open_due=started_at+align_profile.hold_ticks+open_interval;
                 ramp_at=open_due+open_interval;
                 ready_after_update=false;
@@ -348,6 +350,7 @@ static bool service_open_loop(uint32_t now, bool at_boundary)
     if (state==MOTOR_AUTO_ALIGN) {
         if (!at_boundary || now-startup_at<align_profile.hold_ticks) return false;
         state=MOTOR_AUTO_OPEN;
+        startup_phase_at=now;
     }
     uint32_t late=now-open_due;
     if (late>=0x80000000u) return false;
@@ -364,9 +367,10 @@ static bool service_open_loop(uint32_t now, bool at_boundary)
         uint32_t ramp_elapsed=open_due-ramp_at;
         if (state!=MOTOR_OPEN_LOOP && ramp_elapsed<0x80000000u) {
             uint32_t elapsed_ms=ramp_elapsed/STARTUP_TICKS_PER_MS;
-            open_interval=startup_sector_ticks(STARTUP_TICK_SCALE,
-                                               startup_frequency(&startup_ramp,elapsed_ms));
+            startup_centihz=startup_frequency(&startup_ramp,elapsed_ms);
+            open_interval=startup_sector_ticks(STARTUP_TICK_SCALE,startup_centihz);
             if (state!=MOTOR_OPEN_LOOP_READY) {
+                if (state!=MOTOR_RAMP_UP) startup_phase_at=now;
                 state=MOTOR_RAMP_UP;
                 ready_after_update=elapsed_ms>=startup_ramp.ramp_ms;
             }
@@ -480,6 +484,7 @@ static void service_pwm(void)
         if (ready_after_update) {
             ready_after_update=false;
             state=MOTOR_OPEN_LOOP_READY;
+            startup_phase_at=now;
         }
     }
     LksProtection_ExitCritical(key);
@@ -496,6 +501,19 @@ static void snapshot(DiagnosticSnapshot *out)
     out->running=active() && !resume_after_update;
     out->motor_state=(uint8_t)state;
     out->applied_sector=motor_applied_sector;
+    bool running_startup=active() && state!=MOTOR_RUN;
+    bool has_command=automatic_commutation();
+    uint32_t now=motor_clock();
+    out->applied_duty_permille=state==MOTOR_STOP || state==MOTOR_FAULT ? 0u : applied_duty;
+    out->command_centihz=has_command ? startup_centihz : 0u;
+    out->sector_interval_ticks=has_command ? open_interval : 0u;
+    out->phase_elapsed_ticks=running_startup ? now-startup_phase_at : 0u;
+    out->startup_elapsed_ticks=running_startup ? now-startup_at : 0u;
+    out->stop_reason=stop_reason;
+    out->stop_detail=stop_detail;
+    out->startup_current_valid=frame_current && now-sample_at<9602u &&
+        frame.sector==motor_applied_sector && calibration.version &&
+        frame.calibration_version==calibration.version;
     LksProtection_ExitCritical(key);
 }
 

@@ -47,3 +47,22 @@ M4 离线开发结束。实机换相间隔、输出交接波形与同步旋转�
 首版沿用 M4 低频重新授权交接，软件最短换相间隔仍为 10 ms；整数 Hz 输入下最高目标为 16 Hz 电频率。该上限仅基于现有离线时序预算。占空比从定位继承；电流使用既有标定帧和全局限制。STOP、采样无效、超期和保护遵循原退出路径。人工 ALIGN、OPEN、START 等入口保留。
 
 统一主机时间用例覆盖 ALIGN、低频阶段、递减间隔、目标保持、STOP、总时限、预算不足及无效斜坡参数，现有全量回归退出码 0。原工程 Keil Motor Control 0 错误 0 警告，日志位于该目标的 ObjectsMotorControl/V03-M5-offline.log。功率准入未变，实际执行延迟、电机收敛及同步旋转待验。本轮未上电、未烧录、未提交或推送。
+
+### V0.3 低频开环启动研发候选
+
+总控接受 M5 审核基线 7766ecf。候选文本 VERSION 为 V0.3.0-dev V03-LOWFREQ-candidate01 JustFloat-V03/1。原 Keil Motor Control 生成 ObjectsMotorControl/MotorControl.hex，SHA-256 为 b7f5a0138f614b33ab114923b93ea9f7229693c7932fd693cac862ad61d09ac7。构建日志 ObjectsMotorControl/V03-LOWFREQ-candidate01.log，0 错误、0 警告。主机全量回归通过，包含 STARTUP 全通道编码、有效位、版本不匹配、自动阶段及 STOP 快照，以及正式功率门禁检查。
+
+STARTUP 仍为 16 通道 JustFloat，组 ID 2。先在文本模式选 GROUP STARTUP，再用 RATE、STREAM 和 MODE JUSTFLOAT 按需要采集。BASIC、CURRENT 的通道顺序沿用现有定义。
+
+| 通道 | 含义 |
+|---|---|
+| 0 | Runtime 状态。7 为手动 ALIGN，8 为手动低频 OPEN，9 为自动 ALIGN，10 为自动 OPEN，11 为 RAMP_UP，12 为 OPEN_LOOP_READY。 |
+| 1–2 | 已应用扇区（255 未应用）及预置占空比（‰）。STOP/FAULT 的占空比报告 0。预置值不代表已开输出。 |
+| 3–4 | 指令电频率（Hz）、目标换相间隔（ms）。停机和定位时为 0。换相间隔是调度指令，实际边沿间隔需实测。 |
+| 5–8 | U/V/W 相电流（A）、有效位（bit0/1/2）。无新鲜匹配标定帧的相输出 0 并清有效位。 |
+| 9 | 当前阶段已过时间（ms），退出启动后为 0。 |
+| 10–11 | 首次停止原因和细节，含义同 STOPWHY。 |
+| 12–13 | Runtime 运行标记、启动总耗时（ms）。运行标记在换相重新授权期间为 0；总耗时退出后为 0。 |
+| 14–15 | 组 ID 2、24 位循环帧序号。 |
+
+保留原有低频关断、扇区提交及重新授权机制。编程最短换相间隔 10 ms，整数 Hz 配置最高 16 Hz 电频率。OPEN_LOOP_READY 表示到达指令，实际同步和转速待测。M3 首次有限能量激励、动态 ADC 标定、真实过流阈值及过冲、定位与低频旋转、启动参数调试仍待实机。实机准入缺项及 VGS 证据适用性提交总控。正式门禁未变；本候选完成软件交付，未上电、烧录或实机验收。

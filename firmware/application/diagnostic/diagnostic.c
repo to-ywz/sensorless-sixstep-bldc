@@ -204,7 +204,7 @@ static void command(void)
         break;
     case DIAG_VERSION:
 #ifndef BENCH_DEBUG_UART
-        reply("V0.3.0-dev V03-M2-offline01 JustFloat-M5/1\r\n");
+        reply("V0.3.0-dev V03-LOWFREQ-candidate01 JustFloat-V03/1\r\n");
 #else
         reply("V0.2 DEBUG-01 JustFloat-M3/1\r\n");
 #endif
@@ -352,7 +352,9 @@ void diagnostic_poll(uint32_t ticks)
 #ifndef BENCH_DEBUG_UART
         unsigned channel=stage-1u;
         uint8_t *out=&frame[channel*4u];
-        if (channel==14u) justfloat_store(out,(float)group);
+        if (group==GROUP_STARTUP)
+            justfloat_startup_channel(out,&snapshot,channel,sequence,clock_hz);
+        else if (channel==14u) justfloat_store(out,(float)group);
         else if (group==GROUP_CURRENT && channel==12u) {
             /* Three status nibbles preserve all phases alongside group ID. */
             uint32_t statuses=0u;
