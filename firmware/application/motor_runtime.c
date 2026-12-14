@@ -51,7 +51,10 @@ static void record_sample_fault(uint32_t reason, int16_t tick)
 
 enum { STOP_REQUEST=1, STOP_INPUT, STOP_SCHEDULER, STOP_STAGE_TIMEOUT,
        STOP_PROTECTION, STOP_SAMPLING, STOP_STAGE_REJECTED, STOP_STARTUP, STOP_FIXED_TIMEOUT,
-       STOP_ALIGN_COMPLETE, STOP_ALIGN_TIMEOUT };
+       STOP_ALIGN_COMPLETE, STOP_ALIGN_TIMEOUT, STOP_OPEN_TIMING };
+/* Offline M4 profile, with room for disarm, staging and fresh ADC data. */
+enum { OPEN_MIN_INTERVAL_TICKS=10u*STATE_PERIOD_TICKS };
+static uint32_t open_interval, open_due;
 static MotorAlignParameters align_profile;
 
 static void stop_with_reason(uint32_t reason, uint32_t detail)
@@ -76,7 +79,7 @@ static bool start_sampling(void);
 
 static bool active(void)
 {
-    return state==MOTOR_STARTUP || state==MOTOR_RUN || state==MOTOR_FIXED_SECTOR || state==MOTOR_ALIGN;
+    return state==MOTOR_STARTUP || state==MOTOR_RUN || state==MOTOR_FIXED_SECTOR || state==MOTOR_ALIGN || state==MOTOR_OPEN_LOOP;
 }
 
 /** Stop the finite hold when the software time budget expires, including across wrap. */
@@ -172,7 +175,7 @@ bool motor_request_clear(void)
 }
 
 /** Serialize the start gate and state publication with PWM/ADC events. */
-static bool request_start(MotorState next_state, uint8_t expected_sector)
+static bool request_start(MotorState next_state, uint8_t expected_sector, uint32_t interval)
 {
     ProtectionSnapshot safety;
     uint32_t key=LksProtection_EnterCritical();
@@ -180,7 +183,7 @@ static bool request_start(MotorState next_state, uint8_t expected_sector)
     bool ready=state==MOTOR_IDLE && !pending && !board_stop_pressed() &&
                safety.hardware_qualified && applied_duty && applied_duty<=parameters.max_duty_permille &&
                parameters.start_timeout_ticks && sample_usable();
-    if ((next_state==MOTOR_FIXED_SECTOR || next_state==MOTOR_ALIGN) &&
+    if ((next_state==MOTOR_FIXED_SECTOR || next_state==MOTOR_ALIGN || next_state==MOTOR_OPEN_LOOP) &&
         (expected_sector>=6u || expected_sector!=motor_applied_sector ||
          !calibration.version || frame.calibration_version!=calibration.version)) {
         ready=false;
@@ -188,11 +191,18 @@ static bool request_start(MotorState next_state, uint8_t expected_sector)
     if (next_state==MOTOR_ALIGN &&
         (!align_valid(&align_profile,parameters.start_timeout_ticks) ||
          applied_duty!=align_profile.duty_permille)) ready=false;
+    if (next_state==MOTOR_OPEN_LOOP &&
+        (interval<OPEN_MIN_INTERVAL_TICKS || interval>=parameters.start_timeout_ticks ||
+         parameters.start_timeout_ticks-interval<=STATE_PERIOD_TICKS)) ready=false;
     if (ready) {
         uint32_t started_at=motor_clock();
         ready=Protection_RequestRun()==PROTECTION_OK && Cbc_Run(&cbc,true);
         if (ready && !board_stop_pressed()) {
             startup_at=next_state==MOTOR_STARTUP ? motor_clock() : started_at;
+            if (next_state==MOTOR_OPEN_LOOP) {
+                open_interval=interval;
+                open_due=started_at+interval;
+            }
             state=next_state;
         } else {
             ready=false;
@@ -205,12 +215,12 @@ static bool request_start(MotorState next_state, uint8_t expected_sector)
 
 bool motor_request_start(void)
 {
-    return request_start(MOTOR_STARTUP,0u);
+    return request_start(MOTOR_STARTUP,0u,0u);
 }
 
 bool motor_request_fixed_sector(uint8_t expected_sector)
 {
-    return request_start(MOTOR_FIXED_SECTOR,expected_sector);
+    return request_start(MOTOR_FIXED_SECTOR,expected_sector,0u);
 }
 
 bool motor_configure_align(const MotorAlignParameters *profile)
@@ -226,16 +236,22 @@ bool motor_configure_align(const MotorAlignParameters *profile)
 
 bool motor_request_align(void)
 {
-    return request_start(MOTOR_ALIGN,align_profile.sector);
+    return request_start(MOTOR_ALIGN,align_profile.sector,0u);
 }
 
-bool motor_request_sector(uint8_t next, uint16_t duty)
+bool motor_request_open_loop(uint8_t expected_sector, uint32_t interval_ticks)
+{
+    return request_start(MOTOR_OPEN_LOOP,expected_sector,interval_ticks);
+}
+
+/** Queue a sector change under the same protection and staging rules. */
+static bool request_sector(uint8_t next, uint16_t duty, bool automatic)
 {
     SixstepState phases;
     if (!sixstep_get(next,&phases) || !sixstep_duty_valid(duty)) return false;
     uint32_t key=LksProtection_EnterCritical();
-    bool accepted=!pending && adc_ready && state==MOTOR_IDLE && !board_stop_pressed();
-    if ((state==MOTOR_STARTUP || state==MOTOR_RUN) &&
+    bool accepted=!automatic && !pending && adc_ready && state==MOTOR_IDLE && !board_stop_pressed();
+    if ((automatic ? state==MOTOR_OPEN_LOOP : (state==MOTOR_STARTUP || state==MOTOR_RUN)) &&
         !pending && !resume_after_update && !board_stop_pressed() &&
         duty && duty<=parameters.max_duty_permille && sample_usable()) {
         /* Use the manager to stop before reprogramming immediate output registers. */
@@ -257,6 +273,43 @@ bool motor_request_sector(uint8_t next, uint16_t duty)
     }
     LksProtection_ExitCritical(key);
     return accepted;
+}
+
+bool motor_request_sector(uint8_t next, uint16_t duty)
+{
+    return request_sector(next,duty,false);
+}
+
+/** Stop on the total open-loop budget, or queue one forward step at T0.
+ * Absolute deadlines prevent drift. A missed boundary is never caught up by
+ * issuing multiple changes. The current handoff still disarms before staging.
+ */
+static bool service_open_loop(uint32_t now, bool at_boundary)
+{
+    if (state!=MOTOR_OPEN_LOOP) return false;
+    if (board_stop_pressed()) {
+        stop_with_reason(STOP_INPUT,0u);
+        return true;
+    }
+    if (now-startup_at>=parameters.start_timeout_ticks) {
+        stop_with_reason(STOP_STARTUP,now-startup_at);
+        return true;
+    }
+    uint32_t late=now-open_due;
+    if (late>=0x80000000u) return false;
+    if (late>=MOTOR_PWM_PERIOD_TICKS || resume_after_update || pending) {
+        stop_with_reason(STOP_OPEN_TIMING,late);
+        return true;
+    }
+    if (!at_boundary) return false;
+    uint8_t next;
+    if (!sixstep_next(motor_applied_sector,0u,&next) ||
+        !request_sector(next,applied_duty,true)) {
+        stop_with_reason(STOP_OPEN_TIMING,late);
+    } else {
+        open_due+=open_interval;
+    }
+    return true;
 }
 
 /** Apply the queued output map while MOE is closed. */
@@ -321,6 +374,7 @@ static void service_pwm(void)
         stop_with_reason(STOP_INPUT,0u);
         return;
     }
+    if (service_open_loop(now,true)) return;
     bool can_resume=resume_after_update && !pending && sample_usable();
     bool staging=pending;
     apply_boundary();
@@ -426,7 +480,7 @@ static void motor_state_task(void)
     }
     uint32_t key=LksProtection_EnterCritical();
     uint32_t now=motor_clock();
-    if (fixed_sector_expired(now) || alignment_expired(now)) {
+    if (fixed_sector_expired(now) || alignment_expired(now) || service_open_loop(now,false)) {
         LksProtection_ExitCritical(key);
         return;
     }

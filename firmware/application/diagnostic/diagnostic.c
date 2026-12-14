@@ -130,7 +130,11 @@ static bool motor_control(void)
         accepted=motor_state()==MOTOR_STOP;
     } else if (!strcmp(line,"START")) accepted=motor_request_start();
     else if (!strcmp(line,"ALIGN")) accepted=motor_request_align();
-    else if (!strncmp(line,"ALIGNCFG ",9u)) {
+    else if (!strncmp(line,"OPEN ",5u)) {
+        accepted=arguments(line+4,values,2u) && values[0]<6u &&
+            clock_hz>=1000u && values[1]<=0x7fffffffu/(clock_hz/1000u) &&
+            motor_request_open_loop((uint8_t)values[0],values[1]*(clock_hz/1000u));
+    } else if (!strncmp(line,"ALIGNCFG ",9u)) {
         accepted=false;
         if (arguments(line+8,values,3u) && values[0]<6u && values[1]<=1000u &&
             clock_hz>=1000u && values[2]<=0x7fffffffu/(clock_hz/1000u)) {
@@ -185,6 +189,7 @@ static void command(void)
         reply("GROUP BASIC | CURRENT | STARTUP\r\n");
         reply("START | STOP | STOPWHY | IDLE | CLEAR | PWM sector duty_permille\r\n");
         reply("FIXED sector | ALIGN | ALIGNCFG sector duty_permille hold_ms\r\n");
+        reply("OPEN sector interval_ms\r\n");
         reply("LIMITS pole_pairs duty_permille current_mA timeout_ms\r\n");
 #endif
         break;

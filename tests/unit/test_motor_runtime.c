@@ -157,6 +157,58 @@ static void check_alignment(void)
     assert(state==MOTOR_FAULT && !fake.current.moe);
 }
 
+/** Exercise fixed-interval boundary scheduling with a calibrated mock frame. */
+static void check_open_loop(void)
+{
+    const MotorParameters long_limits={1u,300u,200u,8u*OPEN_MIN_INTERVAL_TICKS};
+    const MotorParameters align_limits={1u,300u,200u,192000u};
+    static const uint8_t next[]={4u,5u,0u,1u,2u,3u};
+    uint32_t reason,detail;
+    assert(motor_configure(&long_limits));
+    calibration.version=1u;
+    align_ready();
+    assert(!motor_request_open_loop(2u,OPEN_MIN_INTERVAL_TICKS));
+    assert(!motor_request_open_loop(3u,OPEN_MIN_INTERVAL_TICKS-1u));
+    fake.current.hardware_qualified=0u;
+    assert(!motor_request_open_loop(3u,OPEN_MIN_INTERVAL_TICKS));
+    fake.current.hardware_qualified=1u;
+    assert(motor_request_open_loop(3u,OPEN_MIN_INTERVAL_TICKS));
+    assert(!motor_request_sector(2u,100u));
+    assert(!service_open_loop(open_due-1u,true));
+    for (unsigned i=0;i<6u;++i) {
+        uint32_t due=open_due;
+        assert(service_open_loop(due,true));
+        assert(pending && resume_after_update && !fake.current.moe);
+        assert(requested_sector==next[i] && open_due==due+OPEN_MIN_INTERVAL_TICKS);
+        stage_boundary();
+        adc_complete();
+        assert(!fake.current.moe);
+        pwm_boundary();
+        assert(fake.current.moe && motor_applied_sector==next[i]);
+        adc_complete();
+    }
+    assert(service_open_loop(open_due,true) && pending);
+    stop_high=false;
+    pwm_boundary();
+    stop_high=true;
+    assert(state==MOTOR_STOP && !pending && !fake.current.moe);
+    align_ready();
+    assert(motor_request_open_loop(3u,OPEN_MIN_INTERVAL_TICKS));
+    assert(service_open_loop(open_due+MOTOR_PWM_PERIOD_TICKS,false));
+    motor_stop_status(&reason,&detail);
+    assert(state==MOTOR_STOP && reason==STOP_OPEN_TIMING && !fake.current.moe);
+    align_ready();
+    assert(motor_request_open_loop(3u,OPEN_MIN_INTERVAL_TICKS));
+    open_due=4u;
+    startup_at=UINT32_MAX-OPEN_MIN_INTERVAL_TICKS;
+    assert(!service_open_loop(UINT32_MAX,true));
+    assert(service_open_loop(4u,true) && requested_sector==4u);
+    motor_request_stop();
+    assert(!pending && !fake.current.moe);
+    calibration.version=0u;
+    assert(motor_configure(&align_limits));
+}
+
 int main(void)
 {
     const MotorParameters limits={1u,300u,200u,192000u};
@@ -247,6 +299,7 @@ int main(void)
     assert(frozen.valid && frozen.interval_ticks>=detail);
     motor_runtime_poll();
     assert(motor_overrun_status().interval_ticks==frozen.interval_ticks);
+    check_open_loop();
     check_alignment();
     Fake_AssertBalanced();
     puts("Formal motor IRQ, STOP race, fault, sample snapshot and overrun PASS");
