@@ -11,6 +11,10 @@ static LksCurrentPwmEvent event;
 static unsigned stages;
 FakeAdc fake_adc;
 uint32_t MCPWM0_IE0, MCPWM0_IF0;
+#ifdef MOTOR_TIMING_TRACE
+uint32_t MCPWM0_CNT0;
+static unsigned injected;
+#endif
 static bool irq_reject;
 bool lks_motor_pwm_boundary_irq(bool enable)
 {
@@ -19,13 +23,54 @@ bool lks_motor_pwm_boundary_irq(bool enable)
     return true;
 }
 static bool invalid_sample;
-FakeSysTick *fake_systick(void) { return &clock_regs; }
+/* Interrupt a foreground read exactly at its live SysTick load. */
+static void (*preempt_read)(void);
+FakeSysTick *fake_systick(void)
+{
+    void (*irq)(void)=preempt_read;
+    preempt_read=NULL;
+    if (irq) irq();
+    return &clock_regs;
+}
 bool board_stop_pressed(void) { return !stop_high; }
 void board_stop_init(void) {}
 void board_init_safe(void) {}
 void lks_uart_init(void) {}
+void lks_uart_service(void) {}
+#ifdef MOTOR_TIMING_TRACE
+static char reply_bytes[256];
+static size_t reply_length;
+static const char *request_bytes;
+bool lks_uart_send(const void *data,size_t length)
+{
+    assert(reply_length+length<sizeof reply_bytes);
+    memcpy(reply_bytes+reply_length,data,length);
+    reply_length+=length;
+    reply_bytes[reply_length]=0;
+    return true;
+}
+bool lks_uart_receive(uint8_t *byte,bool *gap)
+{
+    *gap=false;
+    if (!*request_bytes) return false;
+    *byte=(uint8_t)*request_bytes++;
+    return true;
+}
+static bool line_busy;
+bool lks_uart_tx_failed(void) { return false; }
+bool lks_uart_idle(void) { return !line_busy; }
+LksUartStats lks_uart_stats(void) { return (LksUartStats){0}; }
+static void query_trace(const char *command)
+{
+    request_bytes=command;
+    reply_length=0;
+    for (unsigned i=0; i<64u; ++i) diagnostic_poll(0u);
+    assert(reply_length && !*request_bytes);
+}
+#else
 void diagnostic_init(DiagnosticSource source,uint32_t hz) { (void)source;(void)hz; }
 void diagnostic_poll(uint32_t ticks) { (void)ticks; }
+#endif
 bool lks_motor_pwm_start_carrier(void) { return true; }
 MotorStageResult lks_motor_pwm_stage(uint8_t next,uint16_t duty)
 {
@@ -46,6 +91,12 @@ bool lks_current_recover(LksCurrentSampler *s) { s->needs_idle_init=false; retur
 bool lks_current_arm(LksCurrentSampler *s,uint32_t n,uint8_t phase,bool window,const CurrentCalibration *cal)
 {
     assert(window && !s->pending);
+#ifdef MOTOR_TIMING_TRACE
+    if (injected==TRACE_ARM_FAILED) return false;
+    if (injected & TRACE_COMPARE) event.tick=43;
+    if (injected & TRACE_BOUNDARY) event.boundary=true;
+    if (injected & TRACE_PERIOD) clock_regs.VAL=(clock_regs.VAL-4801u)&0xffffffu;
+#endif
     (void)cal;
     s->pending=true;
     s->trigger.pwm_cycle=n;
@@ -83,6 +134,12 @@ static void adc_complete(void)
     complete=true;
     motor_adc_irq();
     assert(fake_adc.IE==0u);
+}
+
+static void interrupt_sample_copy(void)
+{
+    frame.phase[0].microamps=INT64_C(0x123456789abcdef);
+    motor_adc_irq();
 }
 
 static void stage_boundary(void)
@@ -444,6 +501,51 @@ static void check_auto_start(void)
     puts("M5 auto startup: ALIGN, initial dwell, acceleration, READY, STOP and budget PASS");
 }
 
+#ifdef MOTOR_TIMING_TRACE
+static void check_trace(void)
+{
+    MotorTimingTrace t;
+    diagnostic_init(snapshot,MOTOR_CLOCK_HZ);
+    query_trace("VERSION\n");
+    assert(strstr(reply_bytes,"V03-RT01-trace01"));
+    query_trace("ARMTRACE\n");
+    assert(!strcmp(reply_bytes,"NO TRACE\r\n"));
+    assert(!motor_trace_read(&t));
+    MCPWM0_CNT0=1200;
+    motor_state_task();
+    MCPWM0_CNT0=2040;
+    motor_adc_irq();
+    const unsigned cases[]={TRACE_COMPARE,TRACE_BOUNDARY,TRACE_COMPARE|TRACE_BOUNDARY,
+                            TRACE_PERIOD,TRACE_ARM_FAILED};
+    for (unsigned i=0; i<sizeof cases/sizeof cases[0]; ++i) {
+        injected=cases[i];
+        idle_sample_cycle=cycle-2u;
+        MCPWM0_CNT0=(uint16_t)-2000;
+        pwm_boundary();
+        assert(!sampler.pending && !fake.current.moe && motor_trace_read(&t));
+        assert(t.serial==i+1u && t.cycle==cycle && t.conditions==injected);
+        if (i==0u) {
+            query_trace("ARMTRACE\n");
+            assert(reply_length==123u && !strncmp(reply_bytes,"TR0 00000001,",13));
+        }
+        if (i==1u) {
+            query_trace("ARMWINDOW\n");
+            assert(reply_length==164u && !strncmp(reply_bytes,"TR3 00000001,",13));
+            assert(strstr(reply_bytes,"TRP ") && strstr(reply_bytes,"TRS ") && strstr(reply_bytes,"TRA "));
+        }
+        assert(t.reason==(injected==TRACE_ARM_FAILED ? 3u : 4u));
+        assert(t.entry==-2000 && t.before==-2000 && t.after==event.tick);
+        assert(t.window[TRACE_STATE].phases==1200u*65537u);
+        assert(t.window[TRACE_PROTECTION].phases==1200u*65537u);
+        assert(t.window[TRACE_ADC].phases==2040u*65537u);
+        assert(((t.before_time-t.after_time)&0xffffffu)==(injected==TRACE_PERIOD ? 4801u : 0u));
+    }
+    injected=0;
+    motor_monitor_reset();
+    assert(!motor_trace_read(&t));
+}
+#endif
+
 int main(void)
 {
     const MotorParameters limits={1u,300u,200u,192000u};
@@ -456,6 +558,21 @@ int main(void)
     assert(!start_sampling() && !realtime_enabled);
     irq_reject=false;
     assert(start_sampling() && motor_configure(&limits));
+    uint32_t lock_count=fake.enters;
+    assert(snapshot(&observed));
+    (void)motor_irq_stats();
+    MotorSampleFault last_fault;
+    assert(motor_sample_fault(&last_fault) && fake.enters==lock_count);
+    preempt_read=motor_pwm_irq;
+    assert(!snapshot(&observed));
+    preempt_read=interrupt_sample_copy;
+    assert(!snapshot(&observed));
+    assert(snapshot(&observed));
+    assert(observed.frame.phase[0].microamps==INT64_C(0x123456789abcdef));
+    frame.phase[0].microamps=0;
+#ifdef MOTOR_TIMING_TRACE
+    check_trace();
+#endif
     assert(motor_request_sector(0u,100u));
     assert(!motor_request_start());
     event=(LksCurrentPwmEvent){.tick=-2000,.boundary=true};
@@ -476,6 +593,7 @@ int main(void)
     assert(!motor_configure(&limits) && !motor_request_sector(1u,301u));
     assert(motor_startup_result(true) && state==MOTOR_RUN);
     assert(motor_request_sector(1u,150u) && !fake.current.moe);
+    assert(snapshot(&observed) && !observed.frame_current && !observed.startup_current_valid);
     stage_boundary();
     adc_complete();
     snapshot(&observed);
@@ -522,6 +640,7 @@ int main(void)
     adc_complete();
     motor_state_task();
     assert(state==MOTOR_FAULT && !fake.current.moe && !motor_request_start());
+    assert(snapshot(&observed) && !observed.frame_current && !observed.startup_current_valid);
     assert(motor_request_clear() && !fake.current.moe);
     fixed_task_enable(&motor_tasks[0],&task_states[0],motor_clock(),true);
     clock_regs.VAL=(clock_regs.VAL-3u*STATE_PERIOD_TICKS)&0xffffffu;
@@ -539,6 +658,14 @@ int main(void)
     check_startup_encoding();
     check_auto_start();
     check_alignment();
+#ifdef MOTOR_TIMING_TRACE
+    assert(motor_request_clear());
+    diagnostic_init(snapshot,MOTOR_CLOCK_HZ);
+    line_busy=true;
+    request_bytes="MODE JUSTFLOAT\nSTOP\n";
+    for (unsigned i=0;i<80u;++i) diagnostic_poll(0);
+    assert(!*request_bytes && state==MOTOR_STOP && !fake.current.moe);
+#endif
     Fake_AssertBalanced();
     puts("Formal motor IRQ, STOP race, fault, sample snapshot and overrun PASS");
     return 0;

@@ -6,6 +6,9 @@
  * 临界区串行化可屏蔽中断与主循环请求，不能消除硬件故障检查与置MOE竞态。
  */
 #include "protection_manager.h"
+#ifdef MOTOR_TIMING_TRACE
+#include "../motor_monitor.h"
+#endif
 static ProtectionState state=BOOT_SAFE;
 static ProtectionFaultInfo fault;
 #define FAIL1_FLAG (1u << 5)
@@ -23,14 +26,18 @@ static ProtectionResult latch(ProtectionResult reason, const ProtectionSnapshot 
 /* 检查顺序：有效故障证据 > 配置/读数资格阻塞 > MOE状态异常。
  * 无效RAW的占位0不能被解释为故障已撤销。
  * 函数可能关断并改变状态，不是无副作用的查询接口。 */
-static ProtectionResult inspect(ProtectionSnapshot *s)
+static ProtectionResult inspect_snapshot(const ProtectionSnapshot *s)
 {
-    LksProtection_Read(s);
     if ((s->raw_valid && s->raw) || (s->mcpwm_readable && (s->eif & FAIL1_FLAG))) return latch(PROTECTION_FAULT,s); // 故障读取
     if (!s->mcpwm_readable || !s->raw_valid || !s->config_valid || s->blockers) return latch(PROTECTION_BLOCKED,s); // 阻塞读取
     if ((state == RUNNING && !s->moe) || (state != RUNNING && s->moe))
         return latch(PROTECTION_IO_ERROR,s);    // MOE异常
     return PROTECTION_OK;
+}
+static ProtectionResult inspect(ProtectionSnapshot *s)
+{
+    LksProtection_Read(s);
+    return inspect_snapshot(s);
 }
 ProtectionResult Protection_Init(void)
 {
@@ -103,9 +110,16 @@ ProtectionResult Protection_Process(void)
     ProtectionSnapshot s;
     ProtectionResult r;
     uint32_t key=LksProtection_EnterCritical();
-    r=inspect(&s);
+#ifdef MOTOR_TIMING_TRACE
+    motor_trace_begin(TRACE_PROTECTION);
+#endif
+    LksProtection_ReadLocked(&s);
+    r=inspect_snapshot(&s);
     /* 源撤销也不能靠普通周期检查清除锁存或恢复输出。 */
     if (fault.latched && r == PROTECTION_OK) r=fault.reason;
+#ifdef MOTOR_TIMING_TRACE
+    motor_trace_end(TRACE_PROTECTION);
+#endif
     LksProtection_ExitCritical(key);
     return r;
 }

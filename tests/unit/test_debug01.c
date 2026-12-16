@@ -8,12 +8,19 @@
 #include "../../firmware/application/diagnostic/protocol_text.h"
 
 MockUart mock_uart;
+#ifdef TEST_TX_DMA
+MockChannel ch3;
+MockDma dma;
+MockClock systick;
+#endif
 static uint32_t now;
 static DiagnosticSnapshot snapshot;
 
-static void source(DiagnosticSnapshot *out)
+static bool fail_read;
+static bool source(DiagnosticSnapshot *out)
 {
     *out = snapshot;
+    return !fail_read;
 }
 
 static void rx_byte(uint8_t byte, uint32_t error)
@@ -40,8 +47,32 @@ static size_t drain(uint8_t bytes[256])
     while (!lks_uart_idle()) {
         assert(used < 256);
         bytes[used++] = (uint8_t)UART0->BUFF;
+#ifdef TEST_TX_DMA
+        UART0->STT=0;
+        UART0->IF=UART_IF_SendOver; /* previous byte completed, line still busy */
+        if (ch3.CCR & 1u) {
+            assert(ch3.CCR==67 && ch3.REN==DMA_REQ_UART0_TX && UART0->RE==4u);
+            assert(ch3.DADR==(uintptr_t)&UART0->BUFF && ch3.CTMS>0 && used+ch3.CTMS<=255);
+            memcpy(bytes+used,(const void *)ch3.SADR,ch3.CTMS);
+            used+=ch3.CTMS;
+            dma.IF=0; /* emulate W1C */
+            ch3.CCR &= ~1u;
+            lks_uart_service();
+            assert(!lks_uart_idle());
+            dma.IF=8;
+            lks_uart_service();
+            assert(!lks_uart_idle() && !UART0->RE);
+        }
+        systick.VAL=(systick.VAL-10000u)&0xffffffu;
+        UART0->STT=1;
+        lks_uart_service();
+        assert(!lks_uart_idle());
+        UART0->STT=3;
+        lks_uart_service();
+#else
         UART0->IF = UART_IF_SendOver;
         lks_uart_irq();
+#endif
     }
     return used;
 }
@@ -204,6 +235,44 @@ int main(void)
     /* Admitted frames retain the flags captured before STOP. */
     assert(memcmp(bytes + 32, "\x00\x00\x80\x3f\x00\x00\x80\x3f", 8) == 0);
     puts("PASS: epoch rejects pre-enqueue STOP/restart and sector restart; queued history drains");
+    diagnostic_init(source,1000);
+    fail_read=true;
+    for (i=0;i<64u;++i) diagnostic_poll(50);
+    assert(lks_uart_idle());
+    fail_read=false;
+    diagnostic_poll(100);
+    diagnostic_poll(100);
+    fail_read=true; /* Second read fails after the frame was staged. */
+    for (i=0;i<64u;++i) diagnostic_poll(100);
+    assert(lks_uart_idle());
+    fail_read=false;
+#ifdef TEST_TX_DMA
+    assert(!(UART0->IE & (UART_IF_SendOver|UART_IF_SendBufEmpty)));
+    lks_uart_init();
+    assert(lks_uart_send(payload,1));
+    assert(drain(bytes)==1 && bytes[0]==payload[0]);
+    uint8_t full[255];
+    memset(full,0xa5,sizeof full);
+    assert(lks_uart_send(full,255));
+    dma.IF=DMA_IF_CH3; /* premature flag, channel still owns source */
+    lks_uart_service();
+    assert(!lks_uart_send(payload,1));
+    assert(drain(bytes)==255 && !memcmp(full,bytes,255));
+    assert(lks_uart_send(payload,68));
+    dma.IF=0;
+    systick.VAL=(systick.VAL-4800001u)&0xffffffu;
+    lks_uart_service();
+    assert(lks_uart_tx_failed() && !lks_uart_idle() && !UART0->RE && !ch3.CCR);
+    assert(!lks_uart_send(payload,1));
+    rx_byte('S',0);
+    assert(lks_uart_receive(&value,&gap) && !gap && value=='S');
+    lks_uart_init();
+    assert(lks_uart_send(payload,68));
+    UART0->IF=UART_IF_TX_OV;
+    lks_uart_service();
+    assert(!lks_uart_send(payload,1) && !ch3.CCR && !UART0->RE);
+    puts("DMA ring, DMA/line completion, RX, timeout and overrun PASS");
+#endif
     puts("DEBUG-01 transport, protocol and diagnostic mode Mock PASS");
     return 0;
 }

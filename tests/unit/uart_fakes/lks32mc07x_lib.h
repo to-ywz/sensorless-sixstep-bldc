@@ -2,10 +2,26 @@
 #define UART_FAKE_SDK
 #include <stdint.h>
 typedef struct {
-    uint32_t BUFF, IE, CTRL, IOC, RE, DIVL, DIVH, IF;
+    uint32_t BUFF, IE, CTRL, IOC, RE, DIVL, DIVH, IF, STT;
 } MockUart;
 extern MockUart mock_uart;
 #define UART0 (&mock_uart)
+#ifdef TEST_TX_DMA
+typedef struct { uint32_t CCR, REN, CTMS; uintptr_t SADR, DADR; } MockChannel;
+typedef struct { uint32_t CTRL, IE, IF; } MockDma;
+typedef struct { uint32_t VAL; } MockClock;
+extern MockChannel ch3;
+extern MockDma dma;
+extern MockClock systick;
+#define SysTick (&systick)
+#define DMA_TOP (&dma)
+#define DMA_CHN3 (&ch3)
+#define DMA_REQ_UART0_TX (1u<<17)
+#define DMA_IF_CH3 8u
+#define UART_IF_SendBufEmpty 4u
+#define TX_BUF_DMA_RE 4u
+#define UART_IF_TX_OV 32u
+#endif
 #define UART0_IRQn 0
 #define SYS_Module_UART0 0
 #define SYS_CLK_DIV2 0u

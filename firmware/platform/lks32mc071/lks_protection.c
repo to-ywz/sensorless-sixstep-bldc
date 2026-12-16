@@ -54,6 +54,13 @@ void LksProtection_Read(ProtectionSnapshot *s)
     uint32_t key;
     if (s == 0) return;
     key=LksProtection_EnterCritical();
+    LksProtection_ReadLocked(s);
+    LksProtection_ExitCritical(key);
+}
+
+/** Reuse the caller's critical section without changing its saved PRIMASK. */
+void LksProtection_ReadLocked(ProtectionSnapshot *s)
+{
     /* 禁用CPU中断仅防软件交叉访问，多寄存器快照不是硬件原子采样。
      * FAIL仍可在读取过程中发生；不能据此证明精确先后时序。 */
     memset(s,0,sizeof(*s));
@@ -97,7 +104,6 @@ void LksProtection_Read(ProtectionSnapshot *s)
         if (s->config_valid && s->raw_valid) s->blockers=0u;
     }
 #endif
-    LksProtection_ExitCritical(key);
 }
 #ifdef M2_P1_DYNAMIC
 uint32_t LksProtection_SelectBenchOutput(uint32_t output)

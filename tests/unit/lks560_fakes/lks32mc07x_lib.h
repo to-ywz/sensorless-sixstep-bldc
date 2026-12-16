@@ -152,6 +152,11 @@ FakeSysTick *fake_systick(void);
 #define SysTick_CTRL_CLKSOURCE_Msk 4u
 #define SysTick_CTRL_ENABLE_Msk 1u
 #ifdef TEST_MOTOR_IRQ
+#define __DMB() __asm__ volatile ("" ::: "memory")
+#ifdef MOTOR_TIMING_TRACE
+#define SYS_Module_MCPWM0 (1u<<10)
+#define SYS_CLK_FEN SYS_Module_MCPWM0
+#endif
 typedef struct { uint32_t IE, IF; } FakeAdc;
 extern uint32_t MCPWM0_IF0;
 extern FakeAdc fake_adc;

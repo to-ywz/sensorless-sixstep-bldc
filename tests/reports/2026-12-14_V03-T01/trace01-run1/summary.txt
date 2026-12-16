@@ -1,0 +1,20 @@
+b 52
+STATS drop,overflow,error,rejected 00000000,00000000,00000001,00000001
+('2026-12-14T14:00:29.9561518Z', 2365) ('2026-12-14T14:01:07.9682992Z', 4156) 1791
+c 29
+STATS drop,overflow,error,rejected 00000000,00000000,00000001,00000001
+STATS drop,overflow,error,rejected 00000000,00000000,00000001,00000001
+('2026-12-14T14:01:32.5214751Z', 5381) ('2026-12-14T14:01:51.9980114Z', 6311) 930
+Counter({(4, 1, 0, 1, 0, 1): 69, (4, 1, 1, 1, 0, 1): 12})
+entry -1560 -1222
+before -985 -647
+after 8 346
+entry_to_arm 579 579
+arm_ticks 1027 1027
+protect_duration 955 955
+protect_gap 156 156
+state_age 8 12
+adc_gap 5627 5975
+phase 7229 20359
+phase bins Counter({8: 68, 7: 10, 20: 1, 9: 1, 13: 1})
+cnt deltas Counter({(147, 1568): 81})

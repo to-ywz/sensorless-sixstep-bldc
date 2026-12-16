@@ -54,10 +54,13 @@ cases.append(('motor-release', ['tests/unit/lks560_fakes', board, platform, mode
                'firmware/application/motor_monitor.c',
                'firmware/application/diagnostic/protocol_justfloat.c']))
 diagnostic = 'firmware/application/diagnostic'
+cases.append(('motor-trace', cases[-1][1], cases[-1][2]+
+              [diagnostic+'/diagnostic.c', diagnostic+'/protocol_text.c']))
 diagnostic_sources = [platform+'/lks_uart.c'] + [
     diagnostic+'/'+name for name in ('diagnostic.c', 'protocol_justfloat.c', 'protocol_text.c')]
 cases += [
     ('uart', ['tests/unit/uart_fakes'], ['tests/unit/test_debug01.c'] + diagnostic_sources),
+    ('uart-dma', ['tests/unit/uart_fakes'], ['tests/unit/test_debug01.c'] + diagnostic_sources),
     ('uart-3m', ['tests/unit/uart_fakes'], ['tests/unit/test_debug01.c'] + diagnostic_sources),
     ('uart-bench', ['tests/unit/uart_fakes'], cases[1][2] + diagnostic_sources),
 ]
@@ -70,10 +73,14 @@ with tempfile.TemporaryDirectory(prefix='lks560-tests-') as temp:
         if args.outputs_only and name not in ('table', 'bench', 'lks560'):
             continue
         defines = ['-DBENCH_DEBUG_UART'] if name.startswith('uart') else []
-        if name == 'motor-release':
+        if name == 'motor-trace':
+            defines.append('-DMOTOR_TIMING_TRACE')
+        if name in ('motor-release', 'motor-trace'):
             defines += ['-DTEST_MOTOR_IRQ']
         if name in ('current', 'lks560') or name.startswith('uart'):
             defines.append('-DLKS_BENCH_BUILD')
+        if name == 'uart-dma':
+            defines.append('-DTEST_TX_DMA')
         if name == 'uart-3m':
             defines.append('-DBENCH_DEBUG_UART_3M_EXPERIMENTAL')
         exe = str(Path(temp)/(name+'.exe'))

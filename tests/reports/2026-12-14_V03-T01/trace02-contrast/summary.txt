@@ -1,0 +1,30 @@
+STATS [[0, 0, 0, 0], [0, 0, 0, 0]]
+TEXT 16 36.414 1062 29.165 5003.9 usable 11
+reason,flags,age,pending in/out Counter({(4, 1, 0, 0, 1): 10, (4, 1, 0, 1, 1): 1})
+entry -1562 -1314
+before -987 -739
+after 6 254
+entry_to_arm 579 579
+arm_ticks 1027 1027
+protect_duration 923 923
+protect_gap 156 156
+state_age 9 10
+adc_age 1 1
+adc_gap 5595 5883
+phase 8549 8815
+guard sensitivity [(0, 12), (20, 11), (50, 11)]
+OFF 16 36.627 769 20.996 5011.79 usable 11
+reason,flags,age,pending in/out Counter({(4, 1, 0, 1, 1): 11})
+entry -1323 -1260
+before -748 -685
+after 245 308
+entry_to_arm 579 579
+arm_ticks 1027 1027
+protect_duration 923 923
+protect_gap 156 156
+state_age 8 9
+adc_age 1 1
+adc_gap 5874 5936
+phase 7429 8411
+guard sensitivity [(0, 11), (20, 11), (50, 11)]
+TEXT>OFF 12

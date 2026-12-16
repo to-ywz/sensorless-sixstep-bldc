@@ -261,7 +261,7 @@ void bench_current_poll(void)
 #ifdef BENCH_DEBUG_UART
 #include "../../application/diagnostic/diagnostic.h"
 
-void bench_current_snapshot(DiagnosticSnapshot *snapshot)
+bool bench_current_snapshot(DiagnosticSnapshot *snapshot)
 {
     /* The bench writes all fields in foreground. UART IRQ never accesses them. */
     snapshot->frame = g_m3_frame;
@@ -270,6 +270,7 @@ void bench_current_snapshot(DiagnosticSnapshot *snapshot)
     snapshot->frame_epoch = frame_epoch;
     snapshot->running = g_m3_running != 0;
     snapshot->frame_current = g_m3_frame_current;
+    return true;
 }
 
 bool bench_current_diagnostic_slot(void)

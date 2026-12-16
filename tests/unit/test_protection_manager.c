@@ -335,8 +335,17 @@ static void extra_first_fault(void)
     CHECK(memcmp(&before.first_fault,&after.first_fault,sizeof(before.first_fault))==0);
     CHECK(memcmp(&before.boot,&after.boot,sizeof(before.boot))==0);
 }
+/** Healthy periodic inspection reads once inside exactly one manager lock. */
+static void check_periodic_lock(void)
+{
+    uint32_t enters=fake.enters, exits=fake.exits, reads=fake.read_calls;
+    uint32_t mask=fake.primask, depth=fake.depth;
+    CHECK(Protection_Process()==PROTECTION_OK);
+    CHECK(fake.enters==enters+1u && fake.exits==exits+1u);
+    CHECK(fake.read_calls==reads+1u && fake.primask==mask && fake.depth==depth);
+}
 static void extra_null(void)
-{ Protection_GetFaultInfo(NULL);init_ok();Protection_GetFaultInfo(NULL); }
+{ Protection_GetFaultInfo(NULL);init_ok();Protection_GetFaultInfo(NULL);check_periodic_lock(); }
 static void extra_critical(void)
 {
     ProtectionFaultInfo f;
@@ -345,6 +354,7 @@ static void extra_critical(void)
     running();
     outer=LksProtection_EnterCritical();inner=LksProtection_EnterCritical();
     CHECK(outer==1u && inner==1u);
+    check_periodic_lock();
     Protection_GetFaultInfo(&f);
     CHECK(Protection_RequestStop()==PROTECTION_OK);
     CHECK(fake.primask==1u);

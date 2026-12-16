@@ -39,7 +39,7 @@ void LksProtection_ExitCritical(uint32_t key)
     fake.primask=key;
     ++fake.exits;
 }
-/* Each platform operation nests inside the Manager critical section, just
+/* Public platform operations nest inside the Manager critical section, just
  * as real Read/SetMoe do. This tests save/restore semantics, not CPU silicon. */
 static uint32_t platform_enter(void)
 {
@@ -59,10 +59,14 @@ ProtectionResult LksProtection_Init(ProtectionSnapshot *boot)
 void LksProtection_Read(ProtectionSnapshot *out)
 {
     uint32_t key=platform_enter();
-    CHECK(out!=0);
+    LksProtection_ReadLocked(out);
+    LksProtection_ExitCritical(key);
+}
+void LksProtection_ReadLocked(ProtectionSnapshot *out)
+{
+    CHECK(out!=0 && fake.primask==1u && fake.depth>=1u);
     ++fake.read_calls;
     *out=fake.current;
-    LksProtection_ExitCritical(key);
 }
 ProtectionResult LksProtection_SetMoe(uint32_t enable)
 {

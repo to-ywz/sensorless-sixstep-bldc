@@ -38,6 +38,23 @@ static bool pending, adc_ready;
 static uint32_t startup_at, sample_at, queued_at;
 enum { MOTOR_CLOCK_HZ=48000000u, STATE_PERIOD_TICKS=48000u };
 static bool realtime_enabled;
+#ifdef MOTOR_TIMING_TRACE
+/* PWM IRQ owns this scratch record. No bulk copy on successful cycles. */
+static MotorTimingTrace attempt;
+
+static void publish_arm_fault(unsigned reason, LksCurrentPwmEvent event)
+{
+    attempt.cycle=cycle;
+    attempt.reason=reason;
+    attempt.after=event.tick;
+    attempt.adc_flags=ADC0->IF;
+    attempt.conditions=reason==3u ? TRACE_ARM_FAILED :
+        ((event.tick>=0 ? TRACE_COMPARE : 0u) |
+         (event.boundary ? TRACE_BOUNDARY : 0u) |
+         (event.tick<0 && !event.boundary ? TRACE_PERIOD : 0u));
+    motor_trace_publish(&attempt);
+}
+#endif
 static uint16_t applied_duty;
 static bool resume_after_update;
 static uint32_t stop_reason, stop_detail;
@@ -460,14 +477,29 @@ static void service_pwm(void)
     }
     if (sampler.needs_idle_init && !lks_current_recover(&sampler)) return;
     armed_at=now;
+#ifdef MOTOR_TIMING_TRACE
+    attempt.before_time=SysTick->VAL;
+    attempt.before=(int16_t)MCPWM0_CNT0;
+#endif
     if (!lks_current_arm(&sampler,cycle,sector,true,&calibration)) {
-        record_sample_fault(3u,lks_current_pwm_event().tick);
+        event=lks_current_pwm_event();
+#ifdef MOTOR_TIMING_TRACE
+        attempt.after_time=SysTick->VAL;
+        publish_arm_fault(3u,event);
+#endif
+        record_sample_fault(3u,event.tick);
         return;
     }
     event=lks_current_pwm_event();
+#ifdef MOTOR_TIMING_TRACE
+    attempt.after_time=SysTick->VAL;
+#endif
     if (event.tick>=0 || event.boundary || motor_clock()-armed_at>=MOTOR_PWM_PERIOD_TICKS) {
         record_sample_fault(4u,event.tick);
         lks_current_cancel(&sampler);
+#ifdef MOTOR_TIMING_TRACE
+        publish_arm_fault(4u,event);
+#endif
         return;
     }
     NVIC_ClearPendingIRQ(ADC0_IRQn);
@@ -490,9 +522,13 @@ static void service_pwm(void)
     LksProtection_ExitCritical(key);
 }
 
-static void snapshot(DiagnosticSnapshot *out)
+/** Foreground requests, scheduler and diagnostic_poll are serialized.
+ * Only PWM/ADC can interrupt this copy and mutate the runtime or clock.
+ * Validate before consuming any result, including torn 64-bit fields. */
+static bool snapshot(DiagnosticSnapshot *out)
 {
-    uint32_t key=LksProtection_EnterCritical();
+    uint32_t revision=motor_irq_revision();
+    __DMB();
     out->frame=frame;
     out->sample_count=sample_count;
     out->timing_faults=timing_faults;
@@ -503,7 +539,7 @@ static void snapshot(DiagnosticSnapshot *out)
     out->applied_sector=motor_applied_sector;
     bool running_startup=active() && state!=MOTOR_RUN;
     bool has_command=automatic_commutation();
-    uint32_t now=motor_clock();
+    uint32_t now=lks_clock_peek();
     out->applied_duty_permille=state==MOTOR_STOP || state==MOTOR_FAULT ? 0u : applied_duty;
     out->command_centihz=has_command ? startup_centihz : 0u;
     out->sector_interval_ticks=has_command ? open_interval : 0u;
@@ -511,10 +547,12 @@ static void snapshot(DiagnosticSnapshot *out)
     out->startup_elapsed_ticks=running_startup ? now-startup_at : 0u;
     out->stop_reason=stop_reason;
     out->stop_detail=stop_detail;
-    out->startup_current_valid=frame_current && now-sample_at<9602u &&
-        frame.sector==motor_applied_sector && calibration.version &&
-        frame.calibration_version==calibration.version;
-    LksProtection_ExitCritical(key);
+    out->frame_current=out->frame_current && state!=MOTOR_STOP && state!=MOTOR_FAULT &&
+        !pending && now-sample_at<9602u && out->frame.sector==out->applied_sector &&
+        out->frame.calibration_version==calibration.version;
+    out->startup_current_valid=out->frame_current && calibration.version!=0u;
+    __DMB();
+    return revision==motor_irq_revision();
 }
 
 bool motor_startup_result(bool success)
@@ -536,6 +574,10 @@ void motor_pwm_irq(void)
 {
     uint32_t start=SysTick->VAL;
     if (realtime_enabled) {
+#ifdef MOTOR_TIMING_TRACE
+        attempt.entry=(int16_t)MCPWM0_CNT0;
+        attempt.entry_time=start;
+#endif
         service_pwm();
         motor_monitor_irq(true,start);
     }
@@ -547,6 +589,9 @@ void motor_adc_irq(void)
     uint32_t start=SysTick->VAL;
     ADC0->IE=0u;
     if (realtime_enabled) {
+#ifdef MOTOR_TIMING_TRACE
+        motor_trace_begin(TRACE_ADC);
+#endif
         if (sampler.pending) {
             LksCurrentPwmEvent event=lks_current_pwm_event();
             /* PWM owns T0 and will expire the previous window if necessary. */
@@ -554,6 +599,9 @@ void motor_adc_irq(void)
                 (void)finish_sample(event,motor_clock());
         }
         motor_monitor_irq(false,start);
+#ifdef MOTOR_TIMING_TRACE
+        motor_trace_end(TRACE_ADC);
+#endif
     }
 }
 
@@ -565,8 +613,14 @@ static void motor_state_task(void)
         return;
     }
     uint32_t key=LksProtection_EnterCritical();
+#ifdef MOTOR_TIMING_TRACE
+    motor_trace_begin(TRACE_STATE);
+#endif
     uint32_t now=motor_clock();
     if (fixed_sector_expired(now) || alignment_expired(now) || service_open_loop(now,false)) {
+#ifdef MOTOR_TIMING_TRACE
+        motor_trace_end(TRACE_STATE);
+#endif
         LksProtection_ExitCritical(key);
         return;
     }
@@ -576,6 +630,9 @@ static void motor_state_task(void)
         stop_with_reason(STOP_STAGE_TIMEOUT,now-queued_at);
     else if (active() && !resume_after_update && !sample_usable())
         stop_with_reason(STOP_SAMPLING,frame.valid_mask);
+#ifdef MOTOR_TIMING_TRACE
+    motor_trace_end(TRACE_STATE);
+#endif
     LksProtection_ExitCritical(key);
 }
 

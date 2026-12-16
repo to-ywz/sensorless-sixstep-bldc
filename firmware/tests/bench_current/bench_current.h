@@ -43,7 +43,7 @@ void bench_current_poll(void);
 
 #ifdef BENCH_DEBUG_UART
 #include "../../application/diagnostic/protocol_justfloat.h"
-void bench_current_snapshot(DiagnosticSnapshot *snapshot);
+bool bench_current_snapshot(DiagnosticSnapshot *snapshot);
 bool bench_current_diagnostic_slot(void);
 #endif
 

@@ -96,9 +96,39 @@ static bool motor_control(void)
 {
     bool accepted;
     uint32_t values[4];
-    if (!text) return false;
+    if (!text) {
+        if (!strcmp(line,"STOP")) { motor_request_stop(); return true; }
+        return false;
+    }
+#ifdef MOTOR_TIMING_TRACE
+    /* Two bounded pages fit the 256-byte TX queue, pinned to one rejection. */
+    static MotorTimingTrace saved;
+    if (!strcmp(line,"ARMTRACE")) {
+        if (!motor_trace_read(&saved)) {
+            saved.serial=0u;
+            reply("NO TRACE\r\n");
+            return true;
+        }
+        reply_fields("TR0 ",saved.serial,saved.cycle,saved.reason,saved.conditions);
+        reply_fields("TR1 ",saved.entry_time,saved.before_time,saved.after_time,saved.pwm_count);
+        reply_fields("TR2 ",(uint32_t)saved.entry,(uint32_t)saved.before,
+                     (uint32_t)saved.after,saved.adc_flags);
+        return true;
+    }
+    if (!strcmp(line,"ARMWINDOW")) {
+        if (!saved.serial) { reply("NO TRACE\r\n"); return true; }
+        static const char *const labels[]={"TRP ","TRS ","TRA "};
+        reply_fields("TR3 ",saved.serial,saved.cycle,saved.reason,saved.conditions);
+        for (unsigned i=0; i<TRACE_WINDOWS; ++i) {
+            const MotorTraceWindow *w=&saved.window[i];
+            reply_fields(labels[i],w->start,w->end,w->phases,w->pwm_count);
+        }
+        return true;
+    }
+#endif
     if (!strcmp(line,"SAMPLEWHY")) {
-        MotorSampleFault fault=motor_sample_fault();
+        MotorSampleFault fault;
+        if (!motor_sample_fault(&fault)) { reply("BUSY\r\n"); return true; }
         reply_fields("SAMPLEWHY reason,cycle,tick,stage ",fault.reason,fault.cycle,
                      (uint32_t)fault.tick,fault.stage_cycle);
         reply_fields("SAMPLEWHY ADCIF,PWMIF,0,0 ",fault.adc_flags,fault.pwm_flags,0u,0u);
@@ -204,25 +234,33 @@ static void command(void)
         break;
     case DIAG_VERSION:
 #ifndef BENCH_DEBUG_UART
-        reply("V0.3.0-dev V03-LOWFREQ-candidate01 JustFloat-V03/1\r\n");
+#ifdef MOTOR_TIMING_TRACE
+        reply("V0.3.0-dev V03-RT01-trace01 JustFloat-V03/1\r\n");
+#else
+#ifdef RT01_TX_IRQ
+        reply("V0.3.0-dev V03-RT01-irq01 JustFloat-V03/1\r\n");
+#else
+        reply("V0.3.0-dev V03-RT01-dma01 JustFloat-V03/1\r\n");
+#endif
+#endif
 #else
         reply("V0.2 DEBUG-01 JustFloat-M3/1\r\n");
 #endif
         break;
     case DIAG_STATUS:
         if (text) {
+            if (!source(&state)) { reply("BUSY\r\n"); break; }
 #ifndef LKS_BENCH_BUILD
             ProtectionSnapshot hw;
             LksProtection_Read(&hw);
             ProtectionFaultInfo fault;
             Protection_GetFaultInfo(&fault);
-            reply_fields("MOTOR state,carrier,MOE,sector ",motor_state(),
-                         hw.mcpwm_readable && (hw.tclk & 0x40u),hw.moe,motor_applied_sector);
+            reply_fields("MOTOR state,carrier,MOE,sector ",state.motor_state,
+                         hw.mcpwm_readable && (hw.tclk & 0x40u),hw.moe,state.applied_sector);
             reply_fields("FAULT latched,reason,EIF,RAW ",fault.latched,fault.reason,
                          fault.first_fault.eif,
                          fault.first_fault.raw_valid ? fault.first_fault.raw : 2u);
 #endif
-            source(&state);
             reply_fields("STATUS running,current,count,faults ",
                                  state.running, state.frame_current,
                                  state.sample_count, state.timing_faults);
@@ -230,7 +268,7 @@ static void command(void)
         break;
     case DIAG_SAMPLE:
         if (text) {
-            source(&state);
+            if (!source(&state)) { reply("BUSY\r\n"); break; }
             reply_fields("SAMPLE raw_mask,U,V,W ", state.frame.raw_mask,
                                  (uint32_t)state.frame.phase[0].raw,
                                  (uint32_t)state.frame.phase[1].raw,
@@ -293,7 +331,10 @@ static void receive_one(void)
     if (byte == '\r' || byte == '\n') {
         if (!discard && used) {
             line[used] = '\0';
-            command();
+            if (!mode_switch) command();
+#ifndef BENCH_DEBUG_UART
+            else if (!strcmp(line,"STOP")) motor_request_stop();
+#endif
         } else if (discard) {
             ++rejected;
             reply("ERR line\r\n");
@@ -312,11 +353,18 @@ static void receive_one(void)
 void diagnostic_poll(uint32_t ticks)
 {
     DiagnosticSnapshot latest;
+    lks_uart_service();
     if (mode_switch) {
-        if (lks_uart_idle()) {
+        if (lks_uart_tx_failed()) {
+            /* Cancel the transition, never acknowledge a possibly busy line. */
+            mode_switch=NO_SWITCH;
+            stage=0;
+        } else if (lks_uart_idle()) {
             text = mode_switch == TO_TEXT;
             mode_switch = NO_SWITCH;
             reply("OK TEXT\r\n");
+        } else {
+            receive_one();
         }
         return;
     }
@@ -330,7 +378,7 @@ void diagnostic_poll(uint32_t ticks)
     if (text) {
         if ((uint32_t)(ticks - last) >= interval) {
             last = ticks;
-            source(&latest);
+            if (!source(&latest)) return;
             if (latest.running != previous_running) {
                 previous_running = latest.running;
                 reply(latest.running ? "EVENT PWM RUNNING\r\n" : "EVENT PWM STOPPED\r\n");
@@ -345,8 +393,7 @@ void diagnostic_poll(uint32_t ticks)
         if ((uint32_t)(ticks - last) >= interval) {
             last = ticks;
             ++sequence;
-            source(&snapshot);
-            stage = 1;
+            if (source(&snapshot)) stage = 1;
         }
     } else if (stage <= JUSTFLOAT_CHANNELS) {
 #ifndef BENCH_DEBUG_UART
@@ -388,11 +435,17 @@ void diagnostic_poll(uint32_t ticks)
 #endif
         ++stage;
     } else {
-        source(&latest);
+        if (!source(&latest)) { stage=0; return; }
         /* Only records still being encoded can be canceled. A STOP or
          * restart can restore the same flags before this step runs.
          */
         if (latest.frame_epoch == snapshot.frame_epoch &&
+#ifndef BENCH_DEBUG_UART
+            latest.motor_state == snapshot.motor_state &&
+            latest.applied_sector == snapshot.applied_sector &&
+            latest.startup_current_valid == snapshot.startup_current_valid &&
+            latest.frame.calibration_version == snapshot.frame.calibration_version &&
+#endif
             latest.running == snapshot.running &&
             latest.frame_current == snapshot.frame_current) {
             static const uint8_t tail[] = {0, 0, 0x80, 0x7f};

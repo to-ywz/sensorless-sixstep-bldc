@@ -35,6 +35,9 @@ ProtectionResult LksProtection_Init(ProtectionSnapshot *boot);
 /* Before initialization: returns clock state, no MCPWM/CMP accesses.
  * RAW stays invalid until qualified analog setup exists. NULL is ignored. */
 void LksProtection_Read(ProtectionSnapshot *out);
+/** Internal periodic inspection only. Caller holds PRIMASK throughout the
+ * read and decision, and supplies a non-null snapshot. */
+void LksProtection_ReadLocked(ProtectionSnapshot *out);
 /* Disable before initialization enables/verifies module clock first.
  * Enable remains BLOCKED in this unqualified build. */
 ProtectionResult LksProtection_SetMoe(uint32_t enable);

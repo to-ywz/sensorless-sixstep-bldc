@@ -54,7 +54,12 @@ def check(root):
     platform = root / 'firmware/platform/lks32mc071/lks_protection.c'
     platform_text = without_comments(platform.read_text(encoding='utf-8'))
     source = selected_source(platform_text)
-    read = function(source, 'LksProtection_Read')
+    wrapper = function(source, 'LksProtection_Read')
+    assert ''.join(wrapper.split()) == (
+        'uint32_tkey;if(s==0)return;key=LksProtection_EnterCritical();'
+        'LksProtection_ReadLocked(s);LksProtection_ExitCritical(key);')
+    read = function(source, 'LksProtection_ReadLocked')
+    assert 'EnterCritical' not in read and 'ExitCritical' not in read
     assert re.findall(r's->hardware_qualified\s*=\s*([^;]+);', read) == ['0u']
     assert 's->raw_valid=s->raw<=1u;' in read
     assert 'if (s->config_valid && s->raw_valid) s->blockers=0u;' in read

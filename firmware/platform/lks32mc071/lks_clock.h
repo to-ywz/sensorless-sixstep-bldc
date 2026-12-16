@@ -8,4 +8,6 @@
 void lks_clock_init(void);
 /** Return accumulated core ticks. Call within one 24-bit hardware wrap. */
 uint32_t lks_clock_now(void);
+/** Diagnostic estimate only. Caller must reject concurrent clock writers. */
+uint32_t lks_clock_peek(void);
 #endif

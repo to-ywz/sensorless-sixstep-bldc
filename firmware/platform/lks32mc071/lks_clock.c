@@ -15,6 +15,11 @@ void lks_clock_init(void)
     elapsed=0u;
 }
 
+uint32_t lks_clock_peek(void)
+{
+    return elapsed+((previous-SysTick->VAL)&0xffffffu);
+}
+
 uint32_t lks_clock_now(void)
 {
     uint32_t key=LksProtection_EnterCritical();
