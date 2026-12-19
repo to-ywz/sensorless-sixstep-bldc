@@ -1,5 +1,7 @@
 # 软件架构与接口边界
 
+> **文档层级：Target V1.0 目标架构及概念接口。** 不是当前全部已实现 API。V0.3.0-dev 的实际 Runtime、Protection、调度与采样/诊断边界见下方现状及[当前总计划](../../tests/test_cases/V03-PLAN-000-workplan.md)。
+
 ## 1. 分层职责
 
 ### Application
@@ -60,3 +62,12 @@ Algorithm 不得依赖 Platform 头文件或寄存器定义。Platform 不得包
 - ISR 只做有界、确定性工作；复杂策略放到可控调度上下文。
 - 对跨 ISR / 主循环共享的计数器和结构体，明确原子访问策略。
 - 故障关断不依赖软件事件队列或主循环轮询。
+
+## 6. V0.3.0-dev 实现对照（RT-01R）
+
+- 正式入口为 application/motor_main.c，motor_runtime.c 在前台协调固定周期任务、状态和请求；纯 C 启动与六步算法位于 motor/，平台负责 PWM、ADC、时钟、UART。Protection Manager 统一裁决输出资格；硬件 FAIL 独立于 CPU IRQ。
+- PWM/ADC IRQ 同为最高优先级，互不抢占；ADC 帧及实际扇区由 Runtime 实时路径按归属发布。UART RX IRQ 为最低优先级；TX 默认 CH3 DMA + 前台服务，不在通信路径全局屏蔽 PWM/ADC。
+- 诊断读取 Runtime 时校验现有 PWM/ADC IRQ 修订计数，冲突丢弃；前台串行，不能新增未纳入校验的异步写者。控制/保护必要临界区继续使用保存/恢复 PRIMASK，时基读改写保持同步。
+- 当前 M4/M5 为低频换相候选（最短 10 ms），尚未实现最终高速事件驱动换相、BEMF 闭环、速度环、IPD 与飞车启动。任何新增 DMA 或中断优先级变化需以实测和授权为依据。
+
+依据 [RT-01/RT-01R 审核](../../tests/reports/2026-12-16_RT-01.md)。新版本尚未实板测时，不能由结构推断最坏中断延迟。

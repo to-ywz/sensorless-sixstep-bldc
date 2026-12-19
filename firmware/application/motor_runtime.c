@@ -1,7 +1,7 @@
 /**
  * @file motor_runtime.c
  * @brief Motor state, synchronous sampling and foreground task dispatch.
- * @version V0.2.0-rc1 (development candidate)
+ * @version V0.3.0-dev (development candidate)
  */
 #include "motor_runtime.h"
 #include "board_init.h"
@@ -25,7 +25,8 @@ static CbcPolicy cbc;
 static MotorParameters parameters={1u,0u,0u,0u};
 const MotorParameters *motor_parameters(void) { return &parameters; }
 /* PWM and ADC share this data on serialized interrupts.
- * Foreground snapshots and validity checks run with those interrupts masked. */
+ * Diagnostic snapshots are validated against the IRQ revision; failed copies
+ * are discarded. Control validity checks retain their required serialization. */
 static CurrentSampleFrame frame;
 static uint32_t sample_count, timing_faults, frame_epoch;
 static bool frame_current;

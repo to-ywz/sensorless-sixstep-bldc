@@ -1,10 +1,12 @@
-# Firmware · V0.1 分阶段逻辑级验证
+# Firmware · 正式固件与隔离测试
 
-> **当前进度（2026-11-21）：** M2核心保护功能已关闭，复用[既有实测/构建记录](../tests/reports/2026-11-18_M2-RTT-evidence.md)；主Target检查点使用 `BENCH_TEST_CMP_FAIL,M2_P1_DYNAMIC`，仅限原隔离核心板范围，不代表生产硬件资格。M3方案商讨中，仅规划，未经批准不执行硬件测试。当前决策与backlog见[总计划](../tests/test_cases/V02-PLAN-000-workplan.md)。下文A0～A5及工程集成内容是分阶段历史记录，含旧极性/测试宏/“下一步”；不能直接当作当前操作配置。安全逻辑态沿用P低/N高。
+> **当前进度（2026-12-19）：** V0.3.0-dev，正式 Keil Target 为 `Motor Control`，主入口 `application/motor_main.c`，Runtime 协调 PWM/ADC 中断、固定周期调度、启动、保护及诊断。RT-01R 为离线审核候选，dma01 为最新停机实测基线；T02 首次有限能量激励仍 BLOCKED。详见[当前总计划](../tests/test_cases/V03-PLAN-000-workplan.md)、[RT-01 报告](../tests/reports/2026-12-16_RT-01.md)、[诊断](application/diagnostic/README.md)和[构建工具](../tools/automation/README.md)。隔离专项独立于正式 Target，不得使用历史宏或隔离镜像运行电机。
 
 > **2026-11-09 LKS560极性缺陷更正：** HIN高有效、LIN低有效；板级关断输入为P低/N高。旧版“六路全低”“P/N同时高代表上下管重叠”只属于历史MCU逻辑假设，不适用于本板驱动器。STOP/MOE默认态及A1～A4输出已修复，A4三相及低侧功能回归已获用户确认；量化验收遗留项仍保留。测试时主母线断开；驱动电源关闭时先烧录并确认引脚，再按修复报告进行隔离供电复测。详见 `tests/reports/2026-11-09_FIX-LKS560-polarity.md`。
 
-**当前状态（2026-11-08）：A0 最小 BSP、A1 单路 MCPWM、A2 单组互补 PWM 均有用户实测通过记录；A3 三组互补 PWM 用户实测逻辑通过。** 完整 Build Output 尚未归档，A3 代表性示波器照片已在本地 raw 目录归档；**驱动器、功率级、CMP/Fail 硬件 OCP 和电机运行均未通过验收**。所有 A0～A3 逻辑测试都要求断开电机及主功率母线。
+## 历史归档：V0.1 逻辑级验证（非现行构建/操作说明）
+
+**2026-11-08 检查点：A0 最小 BSP、A1 单路 MCPWM、A2 单组互补 PWM 均有用户实测通过记录；A3 三组互补 PWM 用户实测逻辑通过。** 完整 Build Output 尚未归档，A3 代表性示波器照片已在本地 raw 目录归档；**驱动器、功率级、CMP/Fail 硬件 OCP 和电机运行均未通过验收**。所有 A0～A3 逻辑测试都要求断开电机及主功率母线。
 
 ## 组织架构
 
@@ -51,13 +53,13 @@
 ## A0 行为与安全约束
 
 - MCU 上电后调用 `board_init_safe()`；使用 SDK 的 `SYS_MclkChoice(SYS_MCLK_48M_RC)`，目标为内部 RC 48MHz（需要实测确认）。
-- P1.4..P1.9（对应三相六路 HIN/LIN）保持 **GPIO 模式输出低电平**；**不选择 `AF3_MCPWM`、不调用 `PWMOutputs(ENABLE)`**。
+- 历史 A0 初版采用六路低电平，已因 LKS560 极性缺陷撤销。现行安全 GPIO 为 P 低/N 高；**严禁把历史六路全低用作本板关断态**。A0 隔离入口不选择 `AF3_MCPWM`、不调用 `PWMOutputs(ENABLE)`。
 - P0.6 配置为低速翻转的 LED1 / 心跳信号。若控制板独立供电时 LED 不亮，以示波器/调试器读引脚为准。
 - 其余 ADC/OPA/CMP/DAC/MCPWM 外设暂不初始化；A0 的外设安全状态需要硬件验收，不是运行程序就自动证明。
 - 测试期暂时禁用内部 IWDG，后续电机运行版必须独立设计看门狗和故障安全策略。
 - 软件延时不是定时器，不用其翻转周期验证 48MHz 时钟精度。
 
-**复位期间或 GPIO 初始化之前，六路信号的默认状态仍需实测。** 代码让 GPIO 输出低电平不代表功率驱动器真实 Gate 关断已确认，也不能解除电机功率实验的硬件保护门槛。
+**复位期间或 GPIO 初始化之前，六路信号的默认状态仍需实测。** MCU 安全 GPIO 电平不代表功率驱动器真实 Gate 关断已确认，也不能解除电机功率实验的硬件保护门槛。
 
 当前仓库已有 A0～A3 用户实测记录（逻辑级），A3 见 `tests/test_cases/V01-A3-three-pair-complementary.md`。不可据此认定预驱、Gate、电流采样或功率级已验证。下一步准备六步状态表的逻辑级验证。
 
@@ -67,7 +69,7 @@ A3 用户实测逻辑通过，见 `tests/reports/2026-11-08_V01-A3-three-pair-co
 
 ## A4 逻辑测试实现（2026-11-08）
 
-A4已接入Keil主目标，使用互斥宏 `BENCH_TEST_SIXSTEP_LOGIC`；保留A1～A3回归入口。不定义任何测试宏仍为A0。默认START单步六扇区、STOP全低，可通过Watch选择自动100 ms序列、方向及占空比。完整编译已通过，核心逻辑功能已获用户实测确认；定量验收与记录仍有缺项；操作和验收见 `../tests/test_cases/V01-A4-six-step-logic.md`。测试保持母线断电、电机断开。
+A4已接入Keil主目标，使用互斥宏 `BENCH_TEST_SIXSTEP_LOGIC`；保留A1～A3回归入口。不定义任何测试宏仍为A0。历史初版 START 单步六扇区；STOP 全低为已撤销的旧极性，现行 STOP 为 P 低/N 高，可通过Watch选择自动100 ms序列、方向及占空比。完整编译已通过，核心逻辑功能已获用户实测确认；定量验收与记录仍有缺项；操作和验收见 `../tests/test_cases/V01-A4-six-step-logic.md`。测试保持母线断电、电机断开。
 
 ## A4 实测归档（2026-11-09）
 

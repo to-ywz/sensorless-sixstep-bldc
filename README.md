@@ -1,6 +1,6 @@
 # Sensorless Six-Step BLDC
 
-> **当前研发候选（2026-12-07）** V0.2.0-rc1 已完成离线构建。使用 Keil M5 Release，正式功率输出门禁关闭。见[开发规范](docs/development/coding_standard.md)及[总控审核记录](docs/development/v0.2.0-rc1-review.md)。
+> **当前研发候选（2026-12-19）：V0.3.0-dev**，正式 Keil Target 为 `Motor Control`。`main` 为 a60ca703；最新代码审核基线 RT-01R（17c61a5），最新停机实板证据 RT-01 dma01（f5c42aba）。RT-01R 尚无实板验证，T02 首次有限能量激励仍 **BLOCKED**，正式功率门禁关闭。当前进度及 Backlog 以 [V0.3 总计划](tests/test_cases/V03-PLAN-000-workplan.md) 为准；非正式 Release。
 
 > **2026-11-09 LKS560极性缺陷更正：** HIN高有效、LIN低有效；板级关断输入为P低/N高。旧版“六路全低”“P/N同时高代表上下管重叠”只属于历史MCU逻辑假设，不适用于本板驱动器。STOP/MOE默认态及A1～A4输出已修复，A4三相及低侧功能回归已获用户确认；量化验收遗留项仍保留。测试时主母线断开；驱动电源关闭时先烧录并确认引脚，再按修复报告进行隔离供电复测。详见 `tests/reports/2026-11-09_FIX-LKS560-polarity.md`。
 
@@ -8,9 +8,7 @@
 
 面向电动工具的无感 BLDC 六步方波控制系统。首版先基于现有 LKS32MC071CBT8 控制核心板与对应三相功率底板完成硬件验证和算法实现；软件采用分层架构，为后续 MCU / 功率板移植预留边界。
 
-> **当前状态（2026-11-16）：V0.1-A5 隔离台架的三相低侧、三相自举及高侧短包、复位后无持续误开启、停止状态六管电源循环已有实测/用户反馈；A5整体仍为PARTIAL PASS。** 输入峰值合规[HW-001](hardware/issues/HW-001-mcpwm-edge-ringing.md)、掉电关断[HW-002](hardware/issues/HW-002-powerdown-gate-discharge.md)、实际双VGS瞬态非重叠及板载固件指纹尚未关闭。详见[A5唯一进度表](tests/reports/2026-11-15_V01-A5-progress.md)。
->
-> **当前保护/采样进度（2026-11-21）：M2核心功能关闭；M3方案商讨中，仅规划。** 外部CMP1→FAIL1、H1功能关断、H2保持、S1锁存、R1正常显式恢复及六路MCU pad安全态复用[既有M2证据](tests/reports/2026-11-18_M2-RTT-evidence.md)。H1最坏响应延迟和最小可检测故障脉宽转后续性能backlog；故障态复位为WAIVED_BY_USER / NOT VERIFIED，不重复安排。M3聚焦三相ADC/OPA测量可信性、PWM同步采样和六扇区电流可观测性，未经批准不执行硬件测试。当前总控、backlog及规划统一见[V0.2总计划](tests/test_cases/V02-PLAN-000-workplan.md)。M2关闭不等于V0.2整体、CBC或功率级验收通过，不接主功率母线或电机。
+> **研发状态：** V0.1 主要隔离逻辑功能已验证，A5 安全验收仍 PARTIAL PASS；V0.2 M2–M5 取得隔离保护、同步 ADC、CBC 隔离注入及关闭输出软件基线证据，真实电流标定和功率验证未完成。V0.3 M1–M5 已推进关闭输出/软件阶段，尚无真实定位、旋转或启动成功证据。见[阶段入口](#9-当前阶段入口)。
 
 ## 1. 项目目标（Target V1.0）
 
@@ -36,7 +34,7 @@
 | 母线电压范围 | TBD | 待原理图/器件额定值核实 |
 | 电流采样拓扑、Rs、增益 | P-I三相低侧5mΩ；增益/标定TBD | [采样映射](hardware/boards/lks32mc071/sampling.md)；实物跳帽待核对 |
 | BEMF 输入通道及参考方式 | TBD | 待硬件审计 |
-| CMP 到 PWM 硬件关断链路 | 外部CMP1→FAIL1→三相六路pad | M2核心功能关闭；真实电流阈值/CBC未验收 |
+| CMP 到 PWM 硬件关断链路 | 外部CMP1→FAIL1→三相六路pad | M2/M4 隔离验证；真实电流阈值、带功率 CBC 未验收 |
 | 温度传感器与输入通道 | TBD | 待硬件审计 |
 
 **重要：** 不要将历史讨论中的示例电压、电阻、采样增益或阈值直接当作本板参数。所有电气参数以当前实物、原理图、BOM、芯片手册和测量结果为准。
@@ -49,7 +47,7 @@
 4. **安全优先：** 硬件快速保护优先于软件控制；首次上电和功率测试必须使用受控低能量工况、限流和适当防护。
 5. **不提前泛化：** 第一版只实现当前 LKS32 平台；只定义必要接口，不为尚未验证的 MCU 预建复杂框架。
 
-## 4. 软件分层
+## 4. 软件分层（目标架构，非当前完整实现）
 
 ```text
 Application
@@ -97,7 +95,7 @@ Gate Driver / Three-phase Power Stage / Motor
 ```text
 docs/          需求、架构、算法设计、决策记录、路线图
 hardware/      板卡说明、引脚/信号/采样/保护链路、测量资料索引
-firmware/      固件分层和平台适配框架（初期不放未经验证的算法代码）
+firmware/      正式固件、分层算法、平台适配和隔离测试入口
 tests/         测试计划、测试用例、故障注入、报告模板
 tools/         波形、日志和仿真辅助工具说明
 .github/       Issue / Pull Request 模板
@@ -134,11 +132,14 @@ tools/         波形、日志和仿真辅助工具说明
 |---|---|---|
 | A4 六步逻辑 | 主要功能已测，定量项保留 | [A4报告](tests/reports/2026-11-09_V01-A4-six-step-logic.md) |
 | A5 驱动台架 | 主要功能正常、**安全验收开放** | [A5当前证据矩阵](tests/reports/2026-11-15_V01-A5-progress.md)、[A5验收要求](tests/test_cases/V01-A5-driver-interface-gate.md) |
-| 硬件遗留问题 | HW-001记录保留，HW-002开放 | [问题列表](hardware/issues/README.md) |
-| V0.2 / M5 | **M2、M3 沿用已有验收，M4 隔离专项结束；M5 Release 正式软件基线已离线构建，功率门禁关闭** | [唯一总计划与backlog](tests/test_cases/V02-PLAN-000-workplan.md)、[M2既有证据](tests/reports/2026-11-18_M2-RTT-evidence.md)、[采样映射](hardware/boards/lks32mc071/sampling.md) |
+| 硬件遗留问题 | HW-001 延期但安全风险未消除，HW-002 开放 | [问题列表](hardware/issues/README.md) |
+| V0.2 / M5 | runtime12 关闭输出实板基线；M2–M4 隔离证据，不代表带功率验收 | [历史总计划](tests/test_cases/V02-PLAN-000-workplan.md)、[审核记录](docs/development/v0.2.0-rc1-review.md) |
+| V0.3 / M1–M6 | M1 关闭输出、M2 隔离、M3 软件及禁能基线；M4/M5 离线结项；M6 未开始 | [**当前总计划与 Backlog**](tests/test_cases/V03-PLAN-000-workplan.md) |
+| RT-01 / RT-01R | dma01 停机通信基线；RT-01R 仅离线，待实板对照 | [报告](tests/reports/2026-12-16_RT-01.md)、[构建与采集工具](tools/automation/README.md) |
+| T02 | **BLOCKED：首次有限能量激励未获准** | [M3 实机条件与 T02 复审](tests/reports/V03-M3-ALIGN.md#t02-首次有限能量激励复审) |
 | 自研下一版PCB | 单/双/三Shunt兼容为候选，不代表当前跳帽可改变功率拓扑 | [下一版板卡设计评审](hardware/boards/lks32mc071/next_revision.md) |
 
-**放行规则：** A5未关闭的安全风险不妨碍V0.2控制板**隔离逻辑级**研究；未取得保护闭环及功率级安全证据前，不接主母线/电机。V0.2逻辑级测试必须避免MCU向**未供电且仍相连的LKS560输入**施加超允许电压。
+**放行规则：** A5未关闭的安全风险不妨碍V0.2控制板**隔离逻辑级**研究；后续任何隔离供电或无输出母线基线均以原批准条件解释，不授权新增上电。T02 尚未满足实际电流路径的保护与能量门槛，不得激励电机。隔离逻辑级测试必须避免 MCU 向**未供电且仍相连的 LKS560 输入**施加超允许电压。
 
 ## 10. 许可证
 

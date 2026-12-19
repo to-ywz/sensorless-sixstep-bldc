@@ -1,6 +1,8 @@
 # 自动化工具
 
-## T01 时序诊断
+## T01 时序诊断（历史版本）
+
+> **当前 RT-01R 源码注意**：下列 T01 和 RT-01 的老构建目录、版本条件为历史记录；同名脚本已更新，当前构建请使用页末 RT-01R 说明，不能将旧目录 HEX 当作最新固件。
 
 下列命令从工程根目录执行。构建和分析可离线运行。串口采集只在另行获得实板授权、已烧录对应诊断版且确认为 IDLE 后手动运行。工具没有烧录、启动、清故障或功率控制命令。
 
@@ -73,9 +75,9 @@ python -B tools/automation/trace_pairs.py tests/reports/2026-12-14_V03-T01/trace
 
 margin_ms 是由 RTSTATS 插值的事件距最近窗口边界时间，负值表示在窗外。usable 要求余量大于 20 ms 且未重复。lock01 的 contrast_t01.py 也给出距起止两端的估计量，估算依赖周期计数连续性。
 
-## RT-01 离线构建
+## RT-01 离线构建（历史版本）
 
-当前源码沿用原脚本。-NoTrace 生成 ObjectsRT01DMA，额外添加 -IrqTx 生成 ObjectsRT01IRQ。未传 -NoTrace 则输出 ObjectsRT01Trace。此前的 T01 目录说明仅适用于历史构建，T01 采集脚本保留原版本检查。以下命令不下载固件。
+f5c42aba 当时的脚本：-NoTrace 生成 ObjectsRT01DMA，额外添加 -IrqTx 生成 ObjectsRT01IRQ；未传 -NoTrace 则输出 ObjectsRT01Trace。以下参数在当前 RT-01R 源码下会生成新的 RT01R 目录，并不重建该历史固件。
 
 ```powershell
 .\tools\automation\build_t01_trace.ps1 -UV4 E:\embedded_designer\keil\UV4\UV4.exe -NoTrace
@@ -89,3 +91,37 @@ margin_ms 是由 RTSTATS 插值的事件距最近窗口边界时间，负值表�
 ```powershell
 python -B tools/automation/compare_rt01.py tests/reports/2026-12-14_V03-T01/lock01-run1/idle.jsonl tests/reports/2026-12-16_RT-01-dma01/idle.jsonl
 ```
+
+## RT-01R 离线构建（当前脚本）
+
+基于 RT-01R 审核基线 17c61a5，原工程 `Motor Control`，脚本只构建，不连接目标、不下载、不复位。所有目录位于 `firmware/projects/keil/lks32mc071/`；构建日志为对应 Objects 目录的 `trace-build.log`。
+
+| 参数 | 宏 | Objects / Listings | VERSION 中的标识 |
+|---|---|---|---|
+| -NoTrace | 无专项宏 | ObjectsRT01RDMA / ListingsRT01RDMA | V03-RT01R-dma01 |
+| -NoTrace -IrqTx | RT01_TX_IRQ | ObjectsRT01RIRQ / ListingsRT01RIRQ | V03-RT01R-irq01 |
+| 默认 | MOTOR_TIMING_TRACE | ObjectsRT01RTrace / ListingsRT01RTrace | V03-RT01R-trace01 |
+
+```powershell
+.\tools\automation\build_t01_trace.ps1 -UV4 E:\embedded_designer\keil\UV4\UV4.exe -NoTrace
+.\tools\automation\build_t01_trace.ps1 -UV4 E:\embedded_designer\keil\UV4\UV4.exe -NoTrace -IrqTx
+.\tools\automation\build_t01_trace.ps1 -UV4 E:\embedded_designer\keil\UV4\UV4.exe
+```
+
+核对对应 `MotorControl.hex` 的 SHA-256 和报告中的构建身份，不能从历史输出目录选取 HEX。源代码变化、工具链变化或注释影响调试信息时，须以实际构建和指纹为准。历史构建摘要见 [RT-01R 报告](../../tests/reports/2026-12-16_RT-01.md#rt-01r-离线审查--2026-12-18)。
+
+### RT-01R 停机对照（待授权）
+
+采集脚本仍保留老版本检查。当前停机对照使用 `-Version r_dma01` 配合全新 Output 路径；跟踪配对使用 `-Version r_trace01 -Contrast`。脚本仅允许已获授权、已确认镜像版本、IDLE、MOE=0 的板上只读/诊断采集。不得将下列参数视为烧录或上电授权。只比较同类窗口，区分探针开销。
+
+离线复算（以下新文件名是示意，须替换为实际采集文件；未产生前不得认为有新证据）：
+
+```powershell
+$newIdle = '实际新 idle.jsonl 路径'
+$newPairs = '实际新 pairs.jsonl 路径'
+python -B tools/automation/compare_rt01.py tests/reports/2026-12-16_RT-01-dma01/idle.jsonl $newIdle --rt01r
+python -B tools/automation/trace_pairs.py $newPairs --rt01r
+python -B tests/unit/compare_rt01r.py
+```
+
+最后一项需本地 Git 可访问 f5c42aba，且具备脚本所需 host 编译环境。它仅比较静态寄存器解码，不证明异步 FAIL 时序或全局最长屏蔽。停止对照和实机功率准入分别判定；T02 仍 BLOCKED。

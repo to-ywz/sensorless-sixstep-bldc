@@ -1,6 +1,6 @@
 # LKS32MC071 Platform
 
-> **2026-11-21状态说明：** M2核心功能已按用户决策关闭；H1定量性能转后续backlog，故障态复位为WAIVED_BY_USER，不重复安排。当前结论与M3仅规划的授权边界见[总计划](../../../tests/test_cases/V02-PLAN-000-workplan.md)，实测复用[M2证据](../../../tests/reports/2026-11-18_M2-RTT-evidence.md)。下文旧“当前状态”、BLOCKED/未实现/未构建/未实测及操作建议按各自历史检查点理解，不是最新配置的统一结论；特定配置功能通过不代表资料冲突、全部硬件资格或CBC验收已关闭。
+> **当前实施（2026-12-19）**：正式 Motor Control 采用 PWM/ADC 同优先级中断、UART0 RX 低优先级 IRQ、TX CH3 DMA + 前台查询（专项 IRQ 对照）；硬件 CMP→FAIL 不依赖 CPU 中断。RT-01R 保持保护判定与关断路径串行，缩短部分非关键读回，未完成新版实板时延验证。正式 `hardware_qualified=0`，校准未完成；`config_valid` 和 `raw_valid` 只表示对应配置/读数有效，不等于允许 MOE。见[当前总计划](../../../tests/test_cases/V03-PLAN-000-workplan.md)、[RT-01/RT-01R](../../../tests/reports/2026-12-16_RT-01.md)。历史隔离保护与 CBC 证据见[V0.2总计划](../../../tests/test_cases/V02-PLAN-000-workplan.md)。
 
 实现 MCU 相关外设适配：时钟、MCPWM、ADC、CMP、Timer、GPIO、IRQ、Watchdog。
 
@@ -13,7 +13,9 @@
 - 不在此层实现电机启动、BEMF 算法或速度 PI。
 
 
-## V02-01 保护接口边界（设计已归档；固件部分实现）
+## 历史 V02-01 保护接口边界（2026-11-17 检查点）
+
+以下保留当时接口实现状态，NOT BUILT、NOT RUN、config_valid 恒0 等说法不是当前正式配置结论。
 
 CMP1 / MCPWM FAIL 的寄存器操作、状态快照、FAIL事件清除和MOE控制属于本平台层；电机运行状态、故障锁存策略和显式RUN/CLEAR命令属于Application层。后续应由Protection Manager成为唯一允许请求MOE开启的上层入口，Bench与产品逻辑复用平台保护接口，不允许A5或其他输出后端绕过故障锁存直接写MOE。
 

@@ -21,7 +21,7 @@ typedef enum { PROTECTION_OK, PROTECTION_BLOCKED, PROTECTION_FAULT, PROTECTION_I
 typedef struct {
     uint32_t fail012, eif, ch_def, ch_mask, tclk, flt, sdcfg, auen;
     /* raw仅raw_valid=1时可解释；moe仅mcpwm_readable=1时有效。
-     * config_valid表示可供Manager使用的完整配置资格，当前恒0。 */
+     * config_valid表示配置读回有效；它不等于hardware_qualified，不能单独放行MOE。 */
     uint32_t raw, moe, config_valid, blockers;
     /* Zero validity means corresponding values must not be consumed. */
     uint32_t sys_clk_fen, mcpwm_readable, raw_valid;
@@ -42,8 +42,8 @@ void LksProtection_ReadLocked(ProtectionSnapshot *out);
 /* Disable before initialization enables/verifies module clock first.
  * Enable remains BLOCKED in this unqualified build. */
 ProtectionResult LksProtection_SetMoe(uint32_t enable);
-/* 当前仅返回BLOCKED，尚未执行EIF写1清零。
- * 后续实现必须仅写FAIL1_IF位，不得读改写EIF，也不得顺带开启MOE。 */
+/* 正式未获资格的构建返回BLOCKED；隔离配置可在受控条件下清除FAIL1。
+ * 清除仅写目标EIF位，不得读改写EIF，也不得顺带开启MOE。 */
 ProtectionResult LksProtection_ClearFail(void);
 /* Save/restore PRIMASK; manager APIs may run in foreground or interrupt context. */
 uint32_t LksProtection_EnterCritical(void);

@@ -1,5 +1,7 @@
 # 电机状态机
 
+> **Target V1.0 状态机设计。** 下述包含未来状态，不能直接作为当前 Runtime 状态编码或功能验收。
+
 ## 1. 状态流
 
 ~~~text
@@ -47,3 +49,23 @@ Any state -- unrecoverable fault --> FAULT
 - 方向切换必须走安全停止流程，除非未来单独设计并验证动态反转策略。
 - FAULT 清除必须检查故障原因已消失。
 - 启动重试次数有限，禁止在堵转状态无限重复冲击。
+
+## 4. V0.3.0-dev 现行 Runtime 编码（motor_runtime.h）
+
+| 编码 | 状态 |
+|---:|---|
+| 0 | MOTOR_INIT |
+| 1 | MOTOR_IDLE |
+| 2 | MOTOR_STARTUP |
+| 3 | MOTOR_RUN |
+| 4 | MOTOR_STOP |
+| 5 | MOTOR_FAULT |
+| 6 | MOTOR_FIXED_SECTOR |
+| 7 | MOTOR_ALIGN |
+| 8 | MOTOR_OPEN_LOOP |
+| 9 | MOTOR_AUTO_ALIGN |
+| 10 | MOTOR_AUTO_OPEN |
+| 11 | MOTOR_RAMP_UP |
+| 12 | MOTOR_OPEN_LOOP_READY |
+
+自动启动离线流程为固定占空比 ALIGN → AUTO_OPEN → RAMP_UP → OPEN_LOOP_READY。READY 仅代表达到目标指令频率，并非实际转速或转子同步，更不代表无感闭环。有效匹配标定电流、STOP、保护及超时等门禁继续适用，正式输出资格未完成。详细进度与参数见 [V0.3 总计划](../../tests/test_cases/V03-PLAN-000-workplan.md)。

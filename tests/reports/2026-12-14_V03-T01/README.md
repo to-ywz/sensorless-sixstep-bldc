@@ -18,7 +18,7 @@ idle-214154.log 中 TEXT、BASIC、STARTUP、TEXT 四个约 3 秒窗口的 timin
 
 ### V03-T01-trace01 离线诊断交付
 
-2026-12-14。候选版本留在原输出目录，SHA-256 仍为 b7f5a0138f614b33ab114923b93ea9f7229693c7932fd693cac862ad61d09ac7。首次离线构建未生成日志，保留原 XML 文本格式并使用绝对路径后重建成功。独立 [诊断 HEX](../../../firmware/projects/keil/lks32mc071/ObjectsT01Trace/MotorControl.hex) 的 SHA-256 为 6a10e202ef262cde42c810eb1129456bf3c9a6ac3c780f952f854e6651ee3458。[Keil 日志](../../../firmware/projects/keil/lks32mc071/ObjectsT01Trace/trace-build.log) 0 错误、0 警告。主机全量回归通过，覆盖普通与诊断构建、原因 3/4、组合条件、拒绝后未挂起、跨页新异常及快照复位。分析工具 4 项测试通过。串口脚本仅语法检查。本轮未烧录、未连接实板、未实测诊断版。
+2026-12-14。候选版本留在原输出目录，SHA-256 仍为 b7f5a0138f614b33ab114923b93ea9f7229693c7932fd693cac862ad61d09ac7。首次离线构建未生成日志，保留原 XML 文本格式并使用绝对路径后重建成功。独立 诊断 HEX（原报告本地路径 `../../../firmware/projects/keil/lks32mc071/ObjectsT01Trace/MotorControl.hex`；未随审核树提交，本次未读取） 的 SHA-256 为 6a10e202ef262cde42c810eb1129456bf3c9a6ac3c780f952f854e6651ee3458。Keil 日志（原报告本地路径 `../../../firmware/projects/keil/lks32mc071/ObjectsT01Trace/trace-build.log`；未随审核树提交，本次未读取） 0 错误、0 警告。主机全量回归通过，覆盖普通与诊断构建、原因 3/4、组合条件、拒绝后未挂起、跨页新异常及快照复位。分析工具 4 项测试通过。串口脚本仅语法检查。本轮未烧录、未连接实板、未实测诊断版。
 
 [工具与字段定义](../../../tools/automation/README.md)。历史原始记录为 timing.log、idle-214154.log、stream-214241.log。[相位复算](phase-history.csv) 共 9 条最近异常，全部武装成功后观察到非负 CNT0（+22 至 +49）。旧记录无法排除同时发生新边界。10 × 4801 − 48000 = 10 ticks，名义每 10 个 PWM 周期漂移约 0.208 μs。4801 与 48000 互质，完整相位序列每 48000 个 PWM 周期重复一次（约 4.801 s）。历史点位于 7231 至 8313 ticks，跨度 1082 ticks，约占任务周期的 2.25%。采集只保留最近异常，且周期原点为推算值，不能由此认定因果。
 

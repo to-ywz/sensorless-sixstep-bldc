@@ -1,6 +1,6 @@
 # AGENTS.md — 项目开发规则
 
-适用范围：本仓库自研固件、测试、工具及文档。技术细则见 [开发规范](docs/development/coding_standard.md)，阶段状态见 [V0.2 总计划](tests/test_cases/V02-PLAN-000-workplan.md)及后续现行总计划。明确授权、硬件安全约束和真实证据优先；有冲突时说明并提交总控决策。
+适用范围：本仓库自研固件、测试、工具及文档。技术细则见 [开发规范](docs/development/coding_standard.md)，阶段状态及 Backlog 见 [当前 V0.3 总计划](tests/test_cases/V03-PLAN-000-workplan.md)；[V0.2 总计划](tests/test_cases/V02-PLAN-000-workplan.md)为此前阶段证据和交接记录。明确授权、硬件安全约束和真实证据优先；有冲突时说明并提交总控决策。
 
 ## 开发原则
 

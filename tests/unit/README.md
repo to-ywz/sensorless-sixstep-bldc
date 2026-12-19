@@ -1,4 +1,20 @@
-# A4 host tests
+# Host tests
+
+## Current V0.3 regression (RT-01R, 2026-12-19)
+
+Run from the repository root with Python and a GCC-compatible C compiler:
+
+```sh
+python -X utf8 tests/unit/run_lks560_tests.py --cc gcc
+python -B tests/unit/compare_rt01r.py
+python -B tests/unit/test_t01_trace.py
+```
+
+The second command needs the baseline commit f5c42aba available locally and the compiler used by the script. The full runner covers protection source gates/45 Mock scenarios, original isolated outputs and sampling, diagnostic transport (DMA/IRQ as configured by the runner), Runtime PWM/ADC, startup, STOP/FAULT and timing boundaries. The RT-01R report records host tests passing, static register equality and Keil builds; this is not silicon, current calibration, VGS or real-time proof. See [RT-01](../reports/2026-12-16_RT-01.md) and the [current plan](../test_cases/V03-PLAN-000-workplan.md). No host fake qualifies the formal firmware.
+
+The sections below retain earlier regression instructions and historical checkpoints. Assertions such as "config_valid remains 0", old branch identifiers and "not run" describe that historical configuration only; the current formal gate depends on hardware qualification and calibration. Do not add host fakes to firmware include paths.
+
+## A4 host tests
 
 Run from repository root with a host C99 compiler (GCC example):
 

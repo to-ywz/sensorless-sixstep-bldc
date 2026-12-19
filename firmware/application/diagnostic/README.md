@@ -1,12 +1,37 @@
-# DEBUG-01 UART 与 VOFA+ 接口
+# UART 与 VOFA+ 接口
 
-## 构建与接入
+## 正式 Motor Control（V0.3.0-dev，RT-01R）
+
+当前代码审核基线 17c61a5；最新停机实测仍为 RT-01 dma01，RT-01R 未实测。正式目标不定义 Bench 宏；默认 UART0 115200、8N1、无流控，启动为 TEXT、STREAM 0、GROUP BASIC、RATE 20。正式协议 `JustFloat-V03/1`，版本串区分 `V03-RT01R-dma01`、`V03-RT01R-irq01`、`V03-RT01R-trace01`。实际版本与镜像指纹须在获批测试前核对，见[自动化工具](../../../tools/automation/README.md)。
+
+- DMA 版：TX 由前台写入环形缓冲，CH3 DMA 搬运连续块，首字节由 CPU 启动；前台非阻塞检查完成，RX 保留最低优先级 UART IRQ。DMA 已搬运不等于线路排空；模式切换需等最后字节实际发送完成。IRQ 版是独立对照/回退构建，不是 DMA 异常时的自动回退。
+- PWM/ADC 同为最高优先级且相互串行；Runtime 诊断通过 IRQ 修订计数和两次 DMB 校验前后台复制的一致性，竞争时丢弃编码/回复 BUSY，不阻塞控制。STOP 和 FAULT 等控制决策仍采用必要的临界区。文本 STATUS 各部分不代表同一物理时刻，不用于保护。
+- `STREAM 0/1`、`RATE 1..100`、`MODE TEXT/JUSTFLOAT`、`GROUP BASIC/CURRENT/STARTUP` 控制遥测；`HELP`、`VERSION`、`STATUS`、`SAMPLE`、`STATS`、`SAMPLEWHY`、`RTSTATS`、`STOPWHY` 用于诊断。帧率是配置目标，不保证每帧成功；RT-01 dma01 实测 20 Hz 配置约 11.53 帧/s，见[RT-01 报告](../../../tests/reports/2026-12-16_RT-01.md)。
+- 正式固件另有控制命令 `START`、`STOP`、`IDLE`、`CLEAR`、`PWM sector duty_permille`、`LIMITS pole_pairs duty_permille current_mA timeout_ms`、`FIXED sector`、`ALIGNCFG sector duty_permille hold_ms`、`ALIGN`、`OPEN sector interval_ms`、`RAMP initial_hz target_hz ramp_ms`、`AUTOSTART`。这是接口索引而非试验步骤；正式功率门禁保持关闭，T02 未获批准。STOP 在模式切换处理期间仍可被受理。
+
+### 正式 JustFloat-V03/1
+
+全部为 16 个小端 float32 + `00 00 80 7F`，68 B/帧。CH14 为组 ID，CH15 为 24 位序号。下层样本计数不是有效电流采样数，预置扇区也不代表已开启 MOE。
+
+| 组 | ID | CH0–13 |
+|---|---:|---|
+| BASIC | 0 | Runtime 状态、已应用扇区、PWM 周期低 24 位、frame_current、sample_count 低 24 位、timing_faults 低 24 位、running、保留值 −1、CH8–13 保留零 |
+| CURRENT | 1 | CH0–11 沿用下文 M3/1；CH12 三相状态打包（U 低 4 位、V 次 4 位、W 再 4 位）；CH13 标定版本低 24 位 |
+| STARTUP | 2 | [V0.3 总计划的 STARTUP 通道表](../../../tests/test_cases/V03-PLAN-000-workplan.md#v03-低频开环启动研发候选) |
+
+`MODE TEXT` 应等待确定的 `OK TEXT` 后再解析文本。已入队帧为历史快照，接收到 running 字段不能代替实际 STOP/FAIL 验证。完整正式进度和授权边界见 [V0.3 总计划](../../../tests/test_cases/V03-PLAN-000-workplan.md)。
+
+## 历史 DEBUG-01 / V0.2 M3 Bench（2026-11-27）
+
+以下只记录旧 Bench 协议、测试宏、引脚审计及当时测试条件；不能直接用作正式 Motor Control 的配置、当前实时调度或命令语义。
+
+### 历史构建与接入
 
 在 Keil 主 Target `Linko 07x Project` 中，用 `BENCH_TEST_CURRENT_SAMPLE,BENCH_DEBUG_UART` 替换默认 Bench 宏来选择 M3 UART 版本。只用 `BENCH_TEST_CURRENT_SAMPLE` 则构建 M3 无 UART 版本。仓库默认宏仍是 `BENCH_TEST_CMP_FAIL,M2_P1_DYNAMIC`。
 
 串口配置为 115200 bps、8N1、无流控。上电默认输出 JustFloat，20 Hz。VOFA+ 中选择串口及 JustFloat 数据引擎。发送指令时使用 ASCII，关闭十六进制发送，并追加 CR 或 LF。协议依据 [VOFA+ JustFloat](https://www.vofa.plus/docs/learning/dataengines/justfloat/)。
 
-## 3,000,000 bps 实验配置
+### 3,000,000 bps 历史实验配置
 
 在 M3 UART 配置中再加 `BENCH_DEBUG_UART_3M_EXPERIMENTAL`，并在 VOFA+ 手动选 3000000、8N1。去掉该宏即恢复 115200。两种配置沿用 20 Hz 默认遥测、1–100 Hz RATE 范围和 JustFloat-M3/1。
 
