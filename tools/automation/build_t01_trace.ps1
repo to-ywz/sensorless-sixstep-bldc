@@ -1,12 +1,14 @@
 # Rebuild only. No debug, download, reset or target connection.
-param([Parameter(Mandatory=$true)][string]$UV4, [switch]$NoTrace, [switch]$IrqTx)
+param([Parameter(Mandatory=$true)][string]$UV4, [switch]$NoTrace, [switch]$IrqTx, [switch]$Pwm10k)
 $ErrorActionPreference='Stop'
 $root=Resolve-Path "$PSScriptRoot\..\..\firmware\projects\keil\lks32mc071"
 $source=Join-Path $root 'LK_StdPeriph.uvprojx'
 $temp=Join-Path $root 'T01_trace.uvprojx'
 if($IrqTx -and !$NoTrace){throw 'IRQ fallback requires -NoTrace'}
-$variant=if($IrqTx){'RT01RIRQ'}elseif($NoTrace){'RT01RDMA'}else{'RT01RTrace'}
+$variant=if($Pwm10k){'PWM10K'}else{'PWM16K'}
+$variant+=if($IrqTx){'IRQ'}elseif($NoTrace){'DMA'}else{'Trace'}
 $macro=if($IrqTx){'RT01_TX_IRQ'}elseif($NoTrace){''}else{'MOTOR_TIMING_TRACE'}
+if($Pwm10k){$macro=('MOTOR_PWM_10K,'+$macro).TrimEnd(',')}
 $out=Join-Path $root "Objects$variant"
 $log=Join-Path $out 'trace-build.log'
 $xml=[xml](Get-Content -LiteralPath $source -Raw -Encoding utf8)

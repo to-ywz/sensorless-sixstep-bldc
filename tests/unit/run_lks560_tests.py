@@ -14,6 +14,7 @@ suite = parser.add_mutually_exclusive_group()
 suite.add_argument('--current-only', action='store_true', help='Run only M3 current sampling Mock')
 suite.add_argument('--diagnostic-only', action='store_true', help='Run DEBUG-01 transport and M3 integration Mock')
 suite.add_argument('--outputs-only', action='store_true', help='Run independent A0-A4 output Mock')
+parser.add_argument('--pwm10k', action='store_true', help='Use formal 10 kHz fallback')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
 platform = 'firmware/platform/lks32mc071'
@@ -77,6 +78,7 @@ with tempfile.TemporaryDirectory(prefix='lks560-tests-') as temp:
             defines.append('-DMOTOR_TIMING_TRACE')
         if name in ('motor-release', 'motor-trace'):
             defines += ['-DTEST_MOTOR_IRQ']
+            if args.pwm10k: defines.append('-DMOTOR_PWM_10K')
         if name in ('current', 'lks560') or name.startswith('uart'):
             defines.append('-DLKS_BENCH_BUILD')
         if name == 'uart-dma':

@@ -81,9 +81,24 @@ def records(path):
         raise ValueError("truncated recording")
 
 
-def analyze(paths):
+def carrier_period(path, override=None):
+    """Prefer the image identity. Old logs default to the historical carrier."""
+    found=set()
+    if path.suffix.lower()==".jsonl":
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            j=json.loads(line)
+            if j["cmd"]=="VERSION":
+                version=base64.b64decode(j["raw"],validate=True)
+                found.add(3001 if b"V03-PWM16K-" in version else PWM)
+    if override: found.add(override)
+    if len(found)>1: raise ValueError("carrier mismatch")
+    return next(iter(found),PWM)
+
+
+def analyze(paths, override=None):
     rows = []
     for path in paths:
+        period=carrier_period(path,override)
         previous = None
         for row in records(path):
             if previous and row["cycle"] == previous["cycle"]:
@@ -97,7 +112,8 @@ def analyze(paths):
                 row["skipped"] = delta-1
             previous = row
             row["source"] = path.name
-            row["phase"] = (row["cycle"]*PWM) % TASK
+            row["period"]=period
+            row["phase"] = (row["cycle"]*period) % TASK
             rows.append(row)
     return rows
 
@@ -112,8 +128,10 @@ def arc(phases):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
+    parser.add_argument("--period",type=int,choices=(3001,4801))
     args = parser.parse_args()
-    rows = analyze(args.logs)
+    rows = analyze(args.logs,args.period)
+    if len({r["period"] for r in rows})>1: parser.error("separate PWM periods")
     if not rows:
         parser.error("no snapshots")
     out = csv.DictWriter(sys.stdout, lineterminator="\n", fieldnames=sorted(set().union(*(r.keys() for r in rows))))
@@ -121,6 +139,8 @@ if __name__ == "__main__":
     out.writerows(rows)
     phases = [r["phase"] for r in rows if r["reason"] == 4]
     if phases:
+        period=rows[0]["period"]
+        cycles=round(TASK/period)
         start, width = arc(phases)
         print(f"reason4={len(phases)} nominal_phase_start={start} width={width} ticks "
-              f"({width/48:.3f} us) drift_per_10_pwm={10*PWM-TASK}", file=sys.stderr)
+              f"({width/48:.3f} us) drift_per_{cycles}_pwm={cycles*period-TASK}", file=sys.stderr)

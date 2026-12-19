@@ -31,7 +31,7 @@ MotorStageResult lks_motor_pwm_stage(uint8_t next, uint16_t duty)
 {
     SixstepState phases;
     uint32_t io[3]={IO_PAIR_OFF,IO_PAIR_OFF,IO_PAIR_OFF};
-    uint32_t width=(MOTOR_PWM_PERIOD_TICKS*duty+500u)/1000u;
+    uint32_t width=motor_pwm_width(duty);
     uint32_t key;
     int16_t tick;
     if (!sixstep_get(next,&phases) || !sixstep_duty_valid(duty)) return MOTOR_STAGE_BLOCKED;

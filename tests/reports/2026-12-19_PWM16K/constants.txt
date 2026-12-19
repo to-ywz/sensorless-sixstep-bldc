@@ -1,0 +1,28 @@
+17c61a5:firmware/application/motor_runtime.c:139:    if (!frame_current || motor_clock()-sample_at>=9602u ||
+17c61a5:firmware/application/motor_runtime.c:453:    if (now-sample_at>=9602u) frame_current=false;
+17c61a5:firmware/application/motor_runtime.c:551:        !pending && now-sample_at<9602u && out->frame.sector==out->applied_sector &&
+17c61a5:firmware/platform/lks32mc071/bench_sixstep_output.h:5:enum { BENCH_SIXSTEP_HALF_PERIOD_TICKS = 2400 };
+17c61a5:firmware/platform/lks32mc071/lks_current_sample.c:13:#define ADC_STATIC_TIMEOUT_TICKS 4800u
+17c61a5:firmware/platform/lks32mc071/lks_motor_pwm.h:14:    MOTOR_PWM_HALF_PERIOD_TICKS = 2400,
+17c61a5:firmware/platform/lks32mc071/lks_protection.c:151:            MCPWM0_CNT0=(uint16_t)-2400;
+17c61a5:firmware/platform/lks32mc071/lks_protection.c:207:    cfg.TH0=2400u;
+17c61a5:firmware/platform/lks32mc071/lks_protection.c:338:/* Unsigned encodings of -2400..-1200. UP first compares at -600. */
+17c61a5:firmware/platform/lks32mc071/lks_protection.c:342:    return count >= (uint16_t)-2400 && count <= (uint16_t)-1200;
+17c61a5:firmware/tests/bench/test_mcpwm_complementary.c:21:#define BENCH_MCPWM_PERIOD_COUNTS       2400u
+17c61a5:firmware/tests/bench/test_mcpwm_single.c:25: * a 2400-tick up/down carrier is expected to be approximately
+17c61a5:firmware/tests/bench/test_mcpwm_single.c:26: * 48 MHz / (2 * 2400) = 10 kHz. Verify on DHO914.
+17c61a5:firmware/tests/bench/test_mcpwm_single.c:28:#define BENCH_MCPWM_PERIOD_COUNTS       2400u
+17c61a5:firmware/tests/bench/test_mcpwm_three_pair.c:21:#define BENCH_MCPWM_PERIOD_COUNTS       2400u
+17c61a5:firmware/tests/bench_current/bench_current.c:11:    /* Shared A4 carrier is 4801 ticks at the same 48 MHz as SysTick.
+17c61a5:firmware/tests/motor_isolated.c:117:    else if ((UTIMER0->CFG & timer_enable) || UTIMER0->CMP0!=4800u ||
+17c61a5:firmware/tests/motor_isolated.c:169:    while (lks_clock_now()-start<4800u) {}
+17c61a5:firmware/tests/motor_isolated.c:355:    timer.Timer_CMP0=4800u;
+17c61a5:firmware/tests/motor_isolated.c:421:        if (inject && !triggered && phase_ticks>=2400u && phase_ticks<3600u &&
+17c61a5:tests/unit/test_motor_runtime.c:98:    if (injected & TRACE_PERIOD) clock_regs.VAL=(clock_regs.VAL-4801u)&0xffffffu;
+17c61a5:tests/unit/test_motor_runtime.c:125:    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+17c61a5:tests/unit/test_motor_runtime.c:132:    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+17c61a5:tests/unit/test_motor_runtime.c:149:    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+17c61a5:tests/unit/test_motor_runtime.c:366:    else clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+17c61a5:tests/unit/test_motor_runtime.c:541:        assert(((t.before_time-t.after_time)&0xffffffu)==(injected==TRACE_PERIOD ? 4801u : 0u));
+17c61a5:tests/unit/test_motor_runtime.c:633:    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+17c61a5:tools/automation/analyze_t01.py:10:PWM, TASK, MASK = 4801, 48000, 0xffffff

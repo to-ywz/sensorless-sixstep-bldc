@@ -3,7 +3,7 @@ param([Parameter(Mandatory=$true)][string]$Port,
       [Parameter(Mandatory=$true)][string]$Output,
       [ValidateRange(1,1000)][int]$Samples=40,
       [switch]$Contrast,
-      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01')][string]$Version='trace01')
+      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01','PWM10K-dma01','PWM16K-dma01','PWM16K-trace01')][string]$Version='trace01')
 $ErrorActionPreference='Stop'
 $uart=[IO.Ports.SerialPort]::new($Port,115200)
 $uart.NewLine=([char]10).ToString()
@@ -13,7 +13,7 @@ $uart.WriteTimeout=500
 $stream=[IO.File]::Open($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output),'CreateNew','Write','Read')
 $log=[IO.StreamWriter]::new($stream,[Text.UTF8Encoding]::new($false))
 $log.AutoFlush=$true
-function Read-TraceReply([ValidateSet('MODE TEXT','VERSION','STATUS','ARMTRACE','ARMWINDOW','STATS','SAMPLEWHY','MODE JUSTFLOAT','GROUP BASIC','GROUP STARTUP','STREAM 0','STREAM 1','RATE 1','RATE 20','RTSTATS')][string]$Command) {
+function Read-TraceReply([ValidateSet('MODE TEXT','VERSION','STATUS','ARMTRACE','ARMWINDOW','STATS','SAMPLEWHY','MODE JUSTFLOAT','GROUP BASIC','GROUP STARTUP','STREAM 0','STREAM 1','RATE 1','RATE 20','RTSTATS','RTWINDOW','STOPWHY')][string]$Command) {
     $time=[DateTime]::UtcNow.ToString('o')
     # Pace the single-byte receiver during long masked intervals.
     foreach($ch in $Command.ToCharArray()){
@@ -34,7 +34,7 @@ function Read-TraceReply([ValidateSet('MODE TEXT','VERSION','STATUS','ARMTRACE',
         ConvertTo-Json -Compress | ForEach-Object {$log.WriteLine($_)}
     return [Text.Encoding]::ASCII.GetString($buf)
 }
-function Read-IdleRecord([ValidateSet('STATUS','SAMPLEWHY')][string]$Name) {
+function Read-IdleRecord([ValidateSet('STATUS','SAMPLEWHY','RTWINDOW')][string]$Name) {
     for($attempt=0;$attempt -lt 5;$attempt++){
         $response=Read-TraceReply $Name
         if($response.Trim() -ne 'BUSY'){return $response}
@@ -74,6 +74,7 @@ function Measure-Contrast([string]$Kind,[int]$Round) {
     }
     $null=Read-TraceReply 'RTSTATS'
     $null=Read-IdleRecord 'SAMPLEWHY'
+    if($Version -like 'PWM*'){$null=Read-IdleRecord 'RTWINDOW'}
     Start-Sleep -Milliseconds (173*($Round-1))
     Confirm-TraceIdle
     $timer=[Diagnostics.Stopwatch]::StartNew()
@@ -90,6 +91,16 @@ function Measure-Contrast([string]$Kind,[int]$Round) {
     Confirm-TraceIdle
     $null=Read-IdleRecord 'SAMPLEWHY'
     $null=Read-TraceReply 'RTSTATS'
+    if($Version -like 'PWM*'){
+        $null=Read-IdleRecord 'RTWINDOW'
+        if((Read-TraceReply 'STOPWHY') -notmatch 'detail,0,0 00000000,00000000,'){throw 'Unexpected STOP'}
+        if($Version -eq 'PWM16K-trace01'){
+            $page=Read-TraceReply 'ARMTRACE'
+            if($page -match 'TR2 '){
+                if((Read-TraceReply 'ARMWINDOW') -notmatch 'TRA '){throw 'Incomplete trace'}
+            }elseif($page.Trim() -ne 'NO TRACE'){throw 'Unexpected trace'}
+        }
+    }
 }
 function Measure-TracePair([string]$Kind,[int]$Index){
     $window="$Kind-$Index"
@@ -110,7 +121,7 @@ if($Contrast -and $Version -in 'trace01','dma01','r_dma01'){throw 'Contrast requ
 try {
     $uart.Open()
     if((Read-TraceReply 'MODE TEXT') -notmatch 'OK TEXT'){throw 'No text ACK'}
-    $expected=if($Version -like 'r_*'){'V03-RT01R-'+$Version.Substring(2)}elseif($Version -eq 'dma01'){'V03-RT01-dma01'}else{"V03-T01-$Version"}
+    $expected=if($Version -like 'PWM*'){"V03-$Version"}elseif($Version -like 'r_*'){'V03-RT01R-'+$Version.Substring(2)}elseif($Version -eq 'dma01'){'V03-RT01-dma01'}else{"V03-T01-$Version"}
     if((Read-TraceReply 'VERSION') -notmatch "$expected JustFloat-V03/1"){throw 'Unexpected image'}
     Confirm-TraceIdle
     $null=Read-TraceReply 'STATS'
@@ -121,6 +132,16 @@ try {
         for($i=1;$i -le $Samples;$i++){
             $order=if($i%2){'TEXT','OFF'}else{'OFF','TEXT'}
             foreach($kind in $order){Measure-TracePair $kind $i}
+        }
+        Confirm-TraceIdle
+        Read-TraceReply 'STATS'
+        return
+    }
+    if($Version -like 'PWM*'){
+        foreach($round in 1..3){
+            $order='TEXT','BASIC','OFF','QUERY'
+            if($round -eq 2){[array]::Reverse($order)}
+            foreach($kind in $order){Measure-Contrast $kind $round}
         }
         Confirm-TraceIdle
         Read-TraceReply 'STATS'

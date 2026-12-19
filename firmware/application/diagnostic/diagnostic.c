@@ -9,6 +9,12 @@
 #include <string.h>
 #ifndef LKS_BENCH_BUILD
 #include "../motor_runtime.h"
+#include "../../platform/lks32mc071/lks_motor_pwm.h"
+#ifdef MOTOR_PWM_10K
+#define PWM_IMAGE "V03-PWM10K-"
+#else
+#define PWM_IMAGE "V03-PWM16K-"
+#endif
 #include "../motor_monitor.h"
 #include "../protection/protection_manager.h"
 #endif
@@ -142,6 +148,13 @@ static bool motor_control(void)
         reply_fields("RTSTOP PWMIF,ADCIF,0,0 ",stop.pwm_flags,stop.adc_flags,0u,0u);
         return true;
     }
+    if (!strcmp(line,"RTWINDOW")) {
+        MotorWindowStats w;
+        if (!motor_window_stats(&w)) { reply("BUSY\r\n"); return true; }
+        reply_fields("WIN ticks,boundaries,expired,armed ",w.ticks,w.boundaries,w.expired,w.armed);
+        reply_fields("WIN received,late,min,period ",w.completed,w.late,w.min_margin,MOTOR_PWM_PERIOD_TICKS);
+        return true;
+    }
     if (!strcmp(line,"RTSTATS")) {
         MotorIrqStats stats=motor_irq_stats();
         reply_fields("RT pwm,adc,poll,maxPWM ",stats.pwm_count,stats.adc_count,
@@ -235,12 +248,12 @@ static void command(void)
     case DIAG_VERSION:
 #ifndef BENCH_DEBUG_UART
 #ifdef MOTOR_TIMING_TRACE
-        reply("V0.3.0-dev V03-RT01R-trace01 JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev " PWM_IMAGE "trace01 JustFloat-V03/1\r\n");
 #else
 #ifdef RT01_TX_IRQ
-        reply("V0.3.0-dev V03-RT01R-irq01 JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev " PWM_IMAGE "irq01 JustFloat-V03/1\r\n");
 #else
-        reply("V0.3.0-dev V03-RT01R-dma01 JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev " PWM_IMAGE "dma01 JustFloat-V03/1\r\n");
 #endif
 #endif
 #else

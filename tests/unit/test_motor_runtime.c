@@ -95,7 +95,7 @@ bool lks_current_arm(LksCurrentSampler *s,uint32_t n,uint8_t phase,bool window,c
     if (injected==TRACE_ARM_FAILED) return false;
     if (injected & TRACE_COMPARE) event.tick=43;
     if (injected & TRACE_BOUNDARY) event.boundary=true;
-    if (injected & TRACE_PERIOD) clock_regs.VAL=(clock_regs.VAL-4801u)&0xffffffu;
+    if (injected & TRACE_PERIOD) clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_PERIOD_TICKS)&0xffffffu;
 #endif
     (void)cal;
     s->pending=true;
@@ -122,14 +122,14 @@ bool lks_current_finish(LksCurrentSampler *s,uint32_t n,bool timely,CurrentSampl
 }
 static void pwm_boundary(void)
 {
-    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
-    event=(LksCurrentPwmEvent){.tick=-2000,.boundary=true};
+    clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_HALF_PERIOD_TICKS)&0xffffffu;
+    event=(LksCurrentPwmEvent){.tick=(400-MOTOR_PWM_HALF_PERIOD_TICKS),.boundary=true};
     motor_pwm_irq();
 }
 
 static void adc_complete(void)
 {
-    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+    clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_HALF_PERIOD_TICKS)&0xffffffu;
     event=(LksCurrentPwmEvent){.tick=20};
     complete=true;
     motor_adc_irq();
@@ -146,7 +146,7 @@ static void stage_boundary(void)
 {
     pwm_boundary();
     assert(!pending && !sampler.pending && fake_adc.IE==0u);
-    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+    clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_HALF_PERIOD_TICKS)&0xffffffu;
     pwm_boundary();
 }
 
@@ -303,7 +303,7 @@ static void check_open_loop_on_clock(void)
             bool was_pending=pending;
             uint8_t previous_sector=motor_applied_sector;
             assert(state==MOTOR_OPEN_LOOP);
-            event=(LksCurrentPwmEvent){.tick=-2000,.boundary=true};
+            event=(LksCurrentPwmEvent){.tick=(400-MOTOR_PWM_HALF_PERIOD_TICKS),.boundary=true};
             motor_pwm_irq();
             next_t0+=period;
             if (!was_pending && pending) {
@@ -363,7 +363,7 @@ static void auto_cycle(void)
     pwm_boundary();
     motor_runtime_poll();
     if (fake_adc.IE) adc_complete();
-    else clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+    else clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_HALF_PERIOD_TICKS)&0xffffffu;
     clock_regs.VAL=(clock_regs.VAL-1u)&0xffffffu;
     motor_runtime_poll();
 }
@@ -452,7 +452,7 @@ static void check_auto_start(void)
     unsigned queued=0, applied=0;
     bool saw_open=false, saw_ramp=false, saw_ready=false, sped_up=false;
     uint8_t previous_sector=3u;
-    for (unsigned i=0;i<1300u && state!=MOTOR_STOP;++i) {
+    for (unsigned i=0;i<(limits.start_timeout_ticks/MOTOR_PWM_PERIOD_TICKS+2u) && state!=MOTOR_STOP;++i) {
         auto_cycle();
         assert(state!=MOTOR_FAULT);
         if (motor_clock()-startup_at<align.hold_ticks)
@@ -507,20 +507,23 @@ static void check_trace(void)
     MotorTimingTrace t;
     diagnostic_init(snapshot,MOTOR_CLOCK_HZ);
     query_trace("VERSION\n");
-    assert(strstr(reply_bytes,"V03-RT01R-trace01"));
+    assert(strstr(reply_bytes,MOTOR_PWM_PERIOD_TICKS==3001u ? "V03-PWM16K-trace01" : "V03-PWM10K-trace01"));
+    query_trace("RTWINDOW\n");
+    assert(strstr(reply_bytes,"WIN received,late,min,period "));
     query_trace("ARMTRACE\n");
     assert(!strcmp(reply_bytes,"NO TRACE\r\n"));
     assert(!motor_trace_read(&t));
     MCPWM0_CNT0=1200;
     motor_state_task();
-    MCPWM0_CNT0=2040;
+    MCPWM0_CNT0=(MOTOR_PWM_HALF_PERIOD_TICKS-360);
     motor_adc_irq();
     const unsigned cases[]={TRACE_COMPARE,TRACE_BOUNDARY,TRACE_COMPARE|TRACE_BOUNDARY,
                             TRACE_PERIOD,TRACE_ARM_FAILED};
     for (unsigned i=0; i<sizeof cases/sizeof cases[0]; ++i) {
+        uint32_t old_late=late_arms;
         injected=cases[i];
         idle_sample_cycle=cycle-2u;
-        MCPWM0_CNT0=(uint16_t)-2000;
+        MCPWM0_CNT0=(uint16_t)(400-MOTOR_PWM_HALF_PERIOD_TICKS);
         pwm_boundary();
         assert(!sampler.pending && !fake.current.moe && motor_trace_read(&t));
         assert(t.serial==i+1u && t.cycle==cycle && t.conditions==injected);
@@ -533,12 +536,13 @@ static void check_trace(void)
             assert(reply_length==164u && !strncmp(reply_bytes,"TR3 00000001,",13));
             assert(strstr(reply_bytes,"TRP ") && strstr(reply_bytes,"TRS ") && strstr(reply_bytes,"TRA "));
         }
+        assert(late_arms==old_late+(injected!=TRACE_ARM_FAILED));
         assert(t.reason==(injected==TRACE_ARM_FAILED ? 3u : 4u));
-        assert(t.entry==-2000 && t.before==-2000 && t.after==event.tick);
+        assert(t.entry==(400-MOTOR_PWM_HALF_PERIOD_TICKS) && t.before==(400-MOTOR_PWM_HALF_PERIOD_TICKS) && t.after==event.tick);
         assert(t.window[TRACE_STATE].phases==1200u*65537u);
         assert(t.window[TRACE_PROTECTION].phases==1200u*65537u);
-        assert(t.window[TRACE_ADC].phases==2040u*65537u);
-        assert(((t.before_time-t.after_time)&0xffffffu)==(injected==TRACE_PERIOD ? 4801u : 0u));
+        assert(t.window[TRACE_ADC].phases==(MOTOR_PWM_HALF_PERIOD_TICKS-360)*65537u);
+        assert(((t.before_time-t.after_time)&0xffffffu)==(injected==TRACE_PERIOD ? MOTOR_PWM_PERIOD_TICKS : 0u));
     }
     injected=0;
     motor_monitor_reset();
@@ -550,6 +554,17 @@ int main(void)
 {
     const MotorParameters limits={1u,300u,200u,192000u};
     DiagnosticSnapshot observed;
+#ifdef MOTOR_PWM_10K
+    assert(MOTOR_PWM_HALF_PERIOD_TICKS==2400 && MOTOR_PWM_PERIOD_TICKS==4801);
+#else
+    assert(MOTOR_PWM_HALF_PERIOD_TICKS==1500 && MOTOR_PWM_PERIOD_TICKS==3001);
+#endif
+    assert(MOTOR_STAGE_LATEST==-256 && MOTOR_FRAME_MAX_AGE_TICKS==2u*MOTOR_PWM_PERIOD_TICKS);
+    for (unsigned duty=100; duty<=500; ++duty) {
+        int width=(int)motor_pwm_width(duty);
+        int error=1000*width-(int)(MOTOR_PWM_PERIOD_TICKS*duty);
+        assert(error>=-499 && error<=500 && width-width/2<=MOTOR_PWM_HALF_PERIOD_TICKS);
+    }
     Fake_Qualified();
     Cbc_Init(&cbc,3u);
     assert(Protection_Init()==PROTECTION_OK);
@@ -575,17 +590,28 @@ int main(void)
 #endif
     assert(motor_request_sector(0u,100u));
     assert(!motor_request_start());
-    event=(LksCurrentPwmEvent){.tick=-2000,.boundary=true};
+    event=(LksCurrentPwmEvent){.tick=(400-MOTOR_PWM_HALF_PERIOD_TICKS),.boundary=true};
     motor_adc_irq();
     assert(event.boundary && pending && stages==0u);
-    event.tick=1;
+    MotorWindowStats prior,after;
+    assert(motor_window_stats(&prior));
+    event.tick=MOTOR_STAGE_LATEST;
     motor_pwm_irq(); /* Obsolete boundary flag must not commit an update. */
     assert(pending && stages==0u);
+    assert(motor_window_stats(&after) && after.expired==prior.expired+1u);
     stage_boundary();
     assert(stages==1u && fake_adc.IE!=0u);
     adc_complete();
     snapshot(&observed);
     assert(observed.frame_current && observed.frame.sector==0u && !observed.running);
+    assert(motor_window_stats(&after) && after.armed==prior.armed+1u &&
+           after.completed==prior.completed+1u && after.min_margin>0u);
+    uint32_t saved_at=sample_at;
+    sample_at=motor_clock()-MOTOR_FRAME_MAX_AGE_TICKS+1u;
+    assert(sample_usable());
+    --sample_at;
+    assert(!sample_usable() && snapshot(&observed) && !observed.frame_current);
+    sample_at=saved_at;
     fake.current.hardware_qualified=0u;
     assert(!motor_request_start() && fake.enable_calls==0u);
     fake.current.hardware_qualified=1u;
@@ -630,7 +656,7 @@ int main(void)
     invalid_sample=false;
     pwm_boundary();
     assert(!sampler.pending && fake_adc.IE==0u);
-    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+    clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_HALF_PERIOD_TICKS)&0xffffffu;
     pwm_boundary();
     assert(sampler.pending && fake_adc.IE!=0u);
     adc_complete();

@@ -32,6 +32,24 @@ static bool frame_current;
 static LksCurrentSampler sampler;
 static CurrentCalibration calibration; /* version zero until measured */
 static uint32_t cycle, armed_at;
+/* PWM owns expiry, accepted arms and reason 4. Serialized finish counts timely raw frames.
+ * Zero margin means no accepted arm yet. Never consumed by control. */
+static volatile uint32_t expired_windows, accepted_arms, late_arms, adc_received, min_margin;
+
+bool motor_window_stats(MotorWindowStats *out)
+{
+    uint32_t revision=motor_irq_revision();
+    __DMB();
+    out->ticks=lks_clock_peek();
+    out->boundaries=cycle;
+    out->expired=expired_windows;
+    out->armed=accepted_arms;
+    out->late=late_arms;
+    out->completed=adc_received;
+    out->min_margin=min_margin;
+    __DMB();
+    return revision==motor_irq_revision();
+}
 static uint8_t sector, requested_sector;
 static uint16_t requested_duty;
 static bool pending, adc_ready;
@@ -136,7 +154,7 @@ static bool alignment_expired(uint32_t now)
 static bool sample_usable(void)
 {
     SixstepState phases;
-    if (!frame_current || motor_clock()-sample_at>=9602u ||
+    if (!frame_current || motor_clock()-sample_at>=MOTOR_FRAME_MAX_AGE_TICKS ||
         frame.sector!=sector || !sixstep_get(sector,&phases)) return false;
     uint8_t sink=phases.sink_phase;
     int64_t current=frame.phase[sink].microamps;
@@ -424,6 +442,7 @@ static bool finish_sample(LksCurrentPwmEvent event, uint32_t now)
                 now-armed_at<MOTOR_PWM_COUNT_SPAN_TICKS;
     lks_current_finish(&sampler,cycle,timely,&frame);
     ++sample_count;
+    if (timely && frame.raw_mask) ++adc_received;
     frame_current=timely && frame.valid_mask!=0u;
     if (frame_current) sample_at=armed_at;
     if (!timely || !frame.raw_mask) {
@@ -450,11 +469,14 @@ static void service_pwm(void)
         }
         if (fixed_sector_expired(now) || alignment_expired(now)) return;
     }
-    if (now-sample_at>=9602u) frame_current=false;
+    if (now-sample_at>=MOTOR_FRAME_MAX_AGE_TICKS) frame_current=false;
     if (sampler.pending && !finish_sample(event,now)) return;
     ++cycle;
     if (cycle-frame.pwm_cycle>1u) frame_current=false;
-    if (event.tick < -MOTOR_PWM_HALF_PERIOD_TICKS || event.tick>=MOTOR_STAGE_LATEST) return;
+    if (event.tick < -MOTOR_PWM_HALF_PERIOD_TICKS || event.tick>=MOTOR_STAGE_LATEST) {
+        ++expired_windows;
+        return;
+    }
     if (board_stop_pressed()) {
         stop_with_reason(STOP_INPUT,0u);
         return;
@@ -495,6 +517,7 @@ static void service_pwm(void)
     attempt.after_time=SysTick->VAL;
 #endif
     if (event.tick>=0 || event.boundary || motor_clock()-armed_at>=MOTOR_PWM_PERIOD_TICKS) {
+        ++late_arms;
         record_sample_fault(4u,event.tick);
         lks_current_cancel(&sampler);
 #ifdef MOTOR_TIMING_TRACE
@@ -504,6 +527,9 @@ static void service_pwm(void)
     }
     NVIC_ClearPendingIRQ(ADC0_IRQn);
     ADC0->IE=ADC_SF1_IE | ADC_HERR_IE | ADC_SERR_IE;
+    ++accepted_arms;
+    uint32_t margin=(uint32_t)-event.tick;
+    if (!min_margin || margin<min_margin) min_margin=margin;
     if (!can_resume) return;
     uint32_t key=LksProtection_EnterCritical();
     ProtectionSnapshot safety;
@@ -548,7 +574,7 @@ static bool snapshot(DiagnosticSnapshot *out)
     out->stop_reason=stop_reason;
     out->stop_detail=stop_detail;
     out->frame_current=out->frame_current && state!=MOTOR_STOP && state!=MOTOR_FAULT &&
-        !pending && now-sample_at<9602u && out->frame.sector==out->applied_sector &&
+        !pending && now-sample_at<MOTOR_FRAME_MAX_AGE_TICKS && out->frame.sector==out->applied_sector &&
         out->frame.calibration_version==calibration.version;
     out->startup_current_valid=out->frame_current && calibration.version!=0u;
     __DMB();
@@ -595,8 +621,9 @@ void motor_adc_irq(void)
         if (sampler.pending) {
             LksCurrentPwmEvent event=lks_current_pwm_event();
             /* PWM owns T0 and will expire the previous window if necessary. */
-            if (!event.boundary && lks_current_close_if_ready(&sampler))
+            if (!event.boundary && lks_current_close_if_ready(&sampler)) {
                 (void)finish_sample(event,motor_clock());
+            }
         }
         motor_monitor_irq(false,start);
 #ifdef MOTOR_TIMING_TRACE

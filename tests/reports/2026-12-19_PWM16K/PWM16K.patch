@@ -1,0 +1,691 @@
+diff --git a/firmware/application/diagnostic/diagnostic.c b/firmware/application/diagnostic/diagnostic.c
+index 3442134..b668e41 100644
+--- a/firmware/application/diagnostic/diagnostic.c
++++ b/firmware/application/diagnostic/diagnostic.c
+@@ -9,6 +9,12 @@
+ #include <string.h>
+ #ifndef LKS_BENCH_BUILD
+ #include "../motor_runtime.h"
++#include "../../platform/lks32mc071/lks_motor_pwm.h"
++#ifdef MOTOR_PWM_10K
++#define PWM_IMAGE "V03-PWM10K-"
++#else
++#define PWM_IMAGE "V03-PWM16K-"
++#endif
+ #include "../motor_monitor.h"
+ #include "../protection/protection_manager.h"
+ #endif
+@@ -142,6 +148,13 @@ static bool motor_control(void)
+         reply_fields("RTSTOP PWMIF,ADCIF,0,0 ",stop.pwm_flags,stop.adc_flags,0u,0u);
+         return true;
+     }
++    if (!strcmp(line,"RTWINDOW")) {
++        MotorWindowStats w;
++        if (!motor_window_stats(&w)) { reply("BUSY\r\n"); return true; }
++        reply_fields("WIN ticks,boundaries,expired,armed ",w.ticks,w.boundaries,w.expired,w.armed);
++        reply_fields("WIN received,late,min,period ",w.completed,w.late,w.min_margin,MOTOR_PWM_PERIOD_TICKS);
++        return true;
++    }
+     if (!strcmp(line,"RTSTATS")) {
+         MotorIrqStats stats=motor_irq_stats();
+         reply_fields("RT pwm,adc,poll,maxPWM ",stats.pwm_count,stats.adc_count,
+@@ -235,12 +248,12 @@ static void command(void)
+     case DIAG_VERSION:
+ #ifndef BENCH_DEBUG_UART
+ #ifdef MOTOR_TIMING_TRACE
+-        reply("V0.3.0-dev V03-RT01R-trace01 JustFloat-V03/1\r\n");
++        reply("V0.3.0-dev " PWM_IMAGE "trace01 JustFloat-V03/1\r\n");
+ #else
+ #ifdef RT01_TX_IRQ
+-        reply("V0.3.0-dev V03-RT01R-irq01 JustFloat-V03/1\r\n");
++        reply("V0.3.0-dev " PWM_IMAGE "irq01 JustFloat-V03/1\r\n");
+ #else
+-        reply("V0.3.0-dev V03-RT01R-dma01 JustFloat-V03/1\r\n");
++        reply("V0.3.0-dev " PWM_IMAGE "dma01 JustFloat-V03/1\r\n");
+ #endif
+ #endif
+ #else
+diff --git a/firmware/application/motor_runtime.c b/firmware/application/motor_runtime.c
+index adf31f2..e7aefd1 100644
+--- a/firmware/application/motor_runtime.c
++++ b/firmware/application/motor_runtime.c
+@@ -32,6 +32,24 @@ static bool frame_current;
+ static LksCurrentSampler sampler;
+ static CurrentCalibration calibration; /* version zero until measured */
+ static uint32_t cycle, armed_at;
++/* PWM owns expiry, accepted arms and reason 4. Serialized finish counts timely raw frames.
++ * Zero margin means no accepted arm yet. Never consumed by control. */
++static volatile uint32_t expired_windows, accepted_arms, late_arms, adc_received, min_margin;
++
++bool motor_window_stats(MotorWindowStats *out)
++{
++    uint32_t revision=motor_irq_revision();
++    __DMB();
++    out->ticks=lks_clock_peek();
++    out->boundaries=cycle;
++    out->expired=expired_windows;
++    out->armed=accepted_arms;
++    out->late=late_arms;
++    out->completed=adc_received;
++    out->min_margin=min_margin;
++    __DMB();
++    return revision==motor_irq_revision();
++}
+ static uint8_t sector, requested_sector;
+ static uint16_t requested_duty;
+ static bool pending, adc_ready;
+@@ -136,7 +154,7 @@ static bool alignment_expired(uint32_t now)
+ static bool sample_usable(void)
+ {
+     SixstepState phases;
+-    if (!frame_current || motor_clock()-sample_at>=9602u ||
++    if (!frame_current || motor_clock()-sample_at>=MOTOR_FRAME_MAX_AGE_TICKS ||
+         frame.sector!=sector || !sixstep_get(sector,&phases)) return false;
+     uint8_t sink=phases.sink_phase;
+     int64_t current=frame.phase[sink].microamps;
+@@ -424,6 +442,7 @@ static bool finish_sample(LksCurrentPwmEvent event, uint32_t now)
+                 now-armed_at<MOTOR_PWM_COUNT_SPAN_TICKS;
+     lks_current_finish(&sampler,cycle,timely,&frame);
+     ++sample_count;
++    if (timely && frame.raw_mask) ++adc_received;
+     frame_current=timely && frame.valid_mask!=0u;
+     if (frame_current) sample_at=armed_at;
+     if (!timely || !frame.raw_mask) {
+@@ -450,11 +469,14 @@ static void service_pwm(void)
+         }
+         if (fixed_sector_expired(now) || alignment_expired(now)) return;
+     }
+-    if (now-sample_at>=9602u) frame_current=false;
++    if (now-sample_at>=MOTOR_FRAME_MAX_AGE_TICKS) frame_current=false;
+     if (sampler.pending && !finish_sample(event,now)) return;
+     ++cycle;
+     if (cycle-frame.pwm_cycle>1u) frame_current=false;
+-    if (event.tick < -MOTOR_PWM_HALF_PERIOD_TICKS || event.tick>=MOTOR_STAGE_LATEST) return;
++    if (event.tick < -MOTOR_PWM_HALF_PERIOD_TICKS || event.tick>=MOTOR_STAGE_LATEST) {
++        ++expired_windows;
++        return;
++    }
+     if (board_stop_pressed()) {
+         stop_with_reason(STOP_INPUT,0u);
+         return;
+@@ -495,6 +517,7 @@ static void service_pwm(void)
+     attempt.after_time=SysTick->VAL;
+ #endif
+     if (event.tick>=0 || event.boundary || motor_clock()-armed_at>=MOTOR_PWM_PERIOD_TICKS) {
++        ++late_arms;
+         record_sample_fault(4u,event.tick);
+         lks_current_cancel(&sampler);
+ #ifdef MOTOR_TIMING_TRACE
+@@ -504,6 +527,9 @@ static void service_pwm(void)
+     }
+     NVIC_ClearPendingIRQ(ADC0_IRQn);
+     ADC0->IE=ADC_SF1_IE | ADC_HERR_IE | ADC_SERR_IE;
++    ++accepted_arms;
++    uint32_t margin=(uint32_t)-event.tick;
++    if (!min_margin || margin<min_margin) min_margin=margin;
+     if (!can_resume) return;
+     uint32_t key=LksProtection_EnterCritical();
+     ProtectionSnapshot safety;
+@@ -548,7 +574,7 @@ static bool snapshot(DiagnosticSnapshot *out)
+     out->stop_reason=stop_reason;
+     out->stop_detail=stop_detail;
+     out->frame_current=out->frame_current && state!=MOTOR_STOP && state!=MOTOR_FAULT &&
+-        !pending && now-sample_at<9602u && out->frame.sector==out->applied_sector &&
++        !pending && now-sample_at<MOTOR_FRAME_MAX_AGE_TICKS && out->frame.sector==out->applied_sector &&
+         out->frame.calibration_version==calibration.version;
+     out->startup_current_valid=out->frame_current && calibration.version!=0u;
+     __DMB();
+@@ -595,8 +621,9 @@ void motor_adc_irq(void)
+         if (sampler.pending) {
+             LksCurrentPwmEvent event=lks_current_pwm_event();
+             /* PWM owns T0 and will expire the previous window if necessary. */
+-            if (!event.boundary && lks_current_close_if_ready(&sampler))
++            if (!event.boundary && lks_current_close_if_ready(&sampler)) {
+                 (void)finish_sample(event,motor_clock());
++            }
+         }
+         motor_monitor_irq(false,start);
+ #ifdef MOTOR_TIMING_TRACE
+diff --git a/firmware/application/motor_runtime.h b/firmware/application/motor_runtime.h
+index 3c5c0f8..3551f3e 100644
+--- a/firmware/application/motor_runtime.h
++++ b/firmware/application/motor_runtime.h
+@@ -6,6 +6,12 @@
+ #define MOTOR_RUNTIME_H
+ #include <stdint.h>
+ #include <stdbool.h>
++/** Diagnostic counts since boot. Boundaries are serviced T0 flags, not hardware pulses. */
++typedef struct {
++    uint32_t boundaries, expired, armed, late, completed, min_margin, ticks;
++} MotorWindowStats;
++/** Foreground only. Discard on concurrent PWM/ADC update. */
++bool motor_window_stats(MotorWindowStats *out);
+ #include "../motor/startup/align.h"
+ #include "../motor/startup/startup_ramp.h"
+ typedef enum {
+diff --git a/firmware/platform/lks32mc071/lks_motor_pwm.c b/firmware/platform/lks32mc071/lks_motor_pwm.c
+index 3f2d63b..47db131 100644
+--- a/firmware/platform/lks32mc071/lks_motor_pwm.c
++++ b/firmware/platform/lks32mc071/lks_motor_pwm.c
+@@ -31,7 +31,7 @@ MotorStageResult lks_motor_pwm_stage(uint8_t next, uint16_t duty)
+ {
+     SixstepState phases;
+     uint32_t io[3]={IO_PAIR_OFF,IO_PAIR_OFF,IO_PAIR_OFF};
+-    uint32_t width=(MOTOR_PWM_PERIOD_TICKS*duty+500u)/1000u;
++    uint32_t width=motor_pwm_width(duty);
+     uint32_t key;
+     int16_t tick;
+     if (!sixstep_get(next,&phases) || !sixstep_duty_valid(duty)) return MOTOR_STAGE_BLOCKED;
+diff --git a/firmware/platform/lks32mc071/lks_motor_pwm.h b/firmware/platform/lks32mc071/lks_motor_pwm.h
+index 6dbfd5d..9159302 100644
+--- a/firmware/platform/lks32mc071/lks_motor_pwm.h
++++ b/firmware/platform/lks32mc071/lks_motor_pwm.h
+@@ -11,11 +11,21 @@ typedef enum { MOTOR_STAGE_BLOCKED, MOTOR_STAGE_APPLIED, MOTOR_STAGE_LATE } Moto
+ /* Center-aligned MCPWM count includes both endpoints. The ADC age
+  * guard uses the span, preserving its strict pre-boundary cutoff. */
+ enum {
++#ifdef MOTOR_PWM_10K
+     MOTOR_PWM_HALF_PERIOD_TICKS = 2400,
++#else
++    MOTOR_PWM_HALF_PERIOD_TICKS = 1500,
++#endif
+     MOTOR_PWM_COUNT_SPAN_TICKS = 2u * MOTOR_PWM_HALF_PERIOD_TICKS,
+-    MOTOR_PWM_PERIOD_TICKS = MOTOR_PWM_COUNT_SPAN_TICKS + 1u
++    MOTOR_PWM_PERIOD_TICKS = MOTOR_PWM_COUNT_SPAN_TICKS + 1u,
++    MOTOR_FRAME_MAX_AGE_TICKS = 2u * MOTOR_PWM_PERIOD_TICKS
+ };
+ #define MOTOR_STAGE_LATEST (-256)
++/** Rounded center-aligned compare width for validated permille duty. */
++static inline uint32_t motor_pwm_width(uint16_t duty)
++{
++    return (MOTOR_PWM_PERIOD_TICKS*duty+500u)/1000u;
++}
+ MotorStageResult lks_motor_pwm_stage(uint8_t sector, uint16_t duty);
+ bool lks_motor_pwm_start_carrier(void);
+ /** Configure and verify the protected T0 interrupt enable. */
+diff --git a/tests/unit/run_lks560_tests.py b/tests/unit/run_lks560_tests.py
+index d4fa50e..04ba240 100644
+--- a/tests/unit/run_lks560_tests.py
++++ b/tests/unit/run_lks560_tests.py
+@@ -14,6 +14,7 @@ suite = parser.add_mutually_exclusive_group()
+ suite.add_argument('--current-only', action='store_true', help='Run only M3 current sampling Mock')
+ suite.add_argument('--diagnostic-only', action='store_true', help='Run DEBUG-01 transport and M3 integration Mock')
+ suite.add_argument('--outputs-only', action='store_true', help='Run independent A0-A4 output Mock')
++parser.add_argument('--pwm10k', action='store_true', help='Use formal 10 kHz fallback')
+ args = parser.parse_args()
+ root = Path(__file__).resolve().parents[2]
+ platform = 'firmware/platform/lks32mc071'
+@@ -77,6 +78,7 @@ with tempfile.TemporaryDirectory(prefix='lks560-tests-') as temp:
+             defines.append('-DMOTOR_TIMING_TRACE')
+         if name in ('motor-release', 'motor-trace'):
+             defines += ['-DTEST_MOTOR_IRQ']
++            if args.pwm10k: defines.append('-DMOTOR_PWM_10K')
+         if name in ('current', 'lks560') or name.startswith('uart'):
+             defines.append('-DLKS_BENCH_BUILD')
+         if name == 'uart-dma':
+diff --git a/tests/unit/test_motor_runtime.c b/tests/unit/test_motor_runtime.c
+index 970bc2b..a4a19b1 100644
+--- a/tests/unit/test_motor_runtime.c
++++ b/tests/unit/test_motor_runtime.c
+@@ -95,7 +95,7 @@ bool lks_current_arm(LksCurrentSampler *s,uint32_t n,uint8_t phase,bool window,c
+     if (injected==TRACE_ARM_FAILED) return false;
+     if (injected & TRACE_COMPARE) event.tick=43;
+     if (injected & TRACE_BOUNDARY) event.boundary=true;
+-    if (injected & TRACE_PERIOD) clock_regs.VAL=(clock_regs.VAL-4801u)&0xffffffu;
++    if (injected & TRACE_PERIOD) clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_PERIOD_TICKS)&0xffffffu;
+ #endif
+     (void)cal;
+     s->pending=true;
+@@ -122,14 +122,14 @@ bool lks_current_finish(LksCurrentSampler *s,uint32_t n,bool timely,CurrentSampl
+ }
+ static void pwm_boundary(void)
+ {
+-    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
+-    event=(LksCurrentPwmEvent){.tick=-2000,.boundary=true};
++    clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_HALF_PERIOD_TICKS)&0xffffffu;
++    event=(LksCurrentPwmEvent){.tick=(400-MOTOR_PWM_HALF_PERIOD_TICKS),.boundary=true};
+     motor_pwm_irq();
+ }
+ 
+ static void adc_complete(void)
+ {
+-    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
++    clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_HALF_PERIOD_TICKS)&0xffffffu;
+     event=(LksCurrentPwmEvent){.tick=20};
+     complete=true;
+     motor_adc_irq();
+@@ -146,7 +146,7 @@ static void stage_boundary(void)
+ {
+     pwm_boundary();
+     assert(!pending && !sampler.pending && fake_adc.IE==0u);
+-    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
++    clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_HALF_PERIOD_TICKS)&0xffffffu;
+     pwm_boundary();
+ }
+ 
+@@ -303,7 +303,7 @@ static void check_open_loop_on_clock(void)
+             bool was_pending=pending;
+             uint8_t previous_sector=motor_applied_sector;
+             assert(state==MOTOR_OPEN_LOOP);
+-            event=(LksCurrentPwmEvent){.tick=-2000,.boundary=true};
++            event=(LksCurrentPwmEvent){.tick=(400-MOTOR_PWM_HALF_PERIOD_TICKS),.boundary=true};
+             motor_pwm_irq();
+             next_t0+=period;
+             if (!was_pending && pending) {
+@@ -363,7 +363,7 @@ static void auto_cycle(void)
+     pwm_boundary();
+     motor_runtime_poll();
+     if (fake_adc.IE) adc_complete();
+-    else clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
++    else clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_HALF_PERIOD_TICKS)&0xffffffu;
+     clock_regs.VAL=(clock_regs.VAL-1u)&0xffffffu;
+     motor_runtime_poll();
+ }
+@@ -452,7 +452,7 @@ static void check_auto_start(void)
+     unsigned queued=0, applied=0;
+     bool saw_open=false, saw_ramp=false, saw_ready=false, sped_up=false;
+     uint8_t previous_sector=3u;
+-    for (unsigned i=0;i<1300u && state!=MOTOR_STOP;++i) {
++    for (unsigned i=0;i<(limits.start_timeout_ticks/MOTOR_PWM_PERIOD_TICKS+2u) && state!=MOTOR_STOP;++i) {
+         auto_cycle();
+         assert(state!=MOTOR_FAULT);
+         if (motor_clock()-startup_at<align.hold_ticks)
+@@ -507,20 +507,23 @@ static void check_trace(void)
+     MotorTimingTrace t;
+     diagnostic_init(snapshot,MOTOR_CLOCK_HZ);
+     query_trace("VERSION\n");
+-    assert(strstr(reply_bytes,"V03-RT01R-trace01"));
++    assert(strstr(reply_bytes,MOTOR_PWM_PERIOD_TICKS==3001u ? "V03-PWM16K-trace01" : "V03-PWM10K-trace01"));
++    query_trace("RTWINDOW\n");
++    assert(strstr(reply_bytes,"WIN received,late,min,period "));
+     query_trace("ARMTRACE\n");
+     assert(!strcmp(reply_bytes,"NO TRACE\r\n"));
+     assert(!motor_trace_read(&t));
+     MCPWM0_CNT0=1200;
+     motor_state_task();
+-    MCPWM0_CNT0=2040;
++    MCPWM0_CNT0=(MOTOR_PWM_HALF_PERIOD_TICKS-360);
+     motor_adc_irq();
+     const unsigned cases[]={TRACE_COMPARE,TRACE_BOUNDARY,TRACE_COMPARE|TRACE_BOUNDARY,
+                             TRACE_PERIOD,TRACE_ARM_FAILED};
+     for (unsigned i=0; i<sizeof cases/sizeof cases[0]; ++i) {
++        uint32_t old_late=late_arms;
+         injected=cases[i];
+         idle_sample_cycle=cycle-2u;
+-        MCPWM0_CNT0=(uint16_t)-2000;
++        MCPWM0_CNT0=(uint16_t)(400-MOTOR_PWM_HALF_PERIOD_TICKS);
+         pwm_boundary();
+         assert(!sampler.pending && !fake.current.moe && motor_trace_read(&t));
+         assert(t.serial==i+1u && t.cycle==cycle && t.conditions==injected);
+@@ -533,12 +536,13 @@ static void check_trace(void)
+             assert(reply_length==164u && !strncmp(reply_bytes,"TR3 00000001,",13));
+             assert(strstr(reply_bytes,"TRP ") && strstr(reply_bytes,"TRS ") && strstr(reply_bytes,"TRA "));
+         }
++        assert(late_arms==old_late+(injected!=TRACE_ARM_FAILED));
+         assert(t.reason==(injected==TRACE_ARM_FAILED ? 3u : 4u));
+-        assert(t.entry==-2000 && t.before==-2000 && t.after==event.tick);
++        assert(t.entry==(400-MOTOR_PWM_HALF_PERIOD_TICKS) && t.before==(400-MOTOR_PWM_HALF_PERIOD_TICKS) && t.after==event.tick);
+         assert(t.window[TRACE_STATE].phases==1200u*65537u);
+         assert(t.window[TRACE_PROTECTION].phases==1200u*65537u);
+-        assert(t.window[TRACE_ADC].phases==2040u*65537u);
+-        assert(((t.before_time-t.after_time)&0xffffffu)==(injected==TRACE_PERIOD ? 4801u : 0u));
++        assert(t.window[TRACE_ADC].phases==(MOTOR_PWM_HALF_PERIOD_TICKS-360)*65537u);
++        assert(((t.before_time-t.after_time)&0xffffffu)==(injected==TRACE_PERIOD ? MOTOR_PWM_PERIOD_TICKS : 0u));
+     }
+     injected=0;
+     motor_monitor_reset();
+@@ -550,6 +554,17 @@ int main(void)
+ {
+     const MotorParameters limits={1u,300u,200u,192000u};
+     DiagnosticSnapshot observed;
++#ifdef MOTOR_PWM_10K
++    assert(MOTOR_PWM_HALF_PERIOD_TICKS==2400 && MOTOR_PWM_PERIOD_TICKS==4801);
++#else
++    assert(MOTOR_PWM_HALF_PERIOD_TICKS==1500 && MOTOR_PWM_PERIOD_TICKS==3001);
++#endif
++    assert(MOTOR_STAGE_LATEST==-256 && MOTOR_FRAME_MAX_AGE_TICKS==2u*MOTOR_PWM_PERIOD_TICKS);
++    for (unsigned duty=100; duty<=500; ++duty) {
++        int width=(int)motor_pwm_width(duty);
++        int error=1000*width-(int)(MOTOR_PWM_PERIOD_TICKS*duty);
++        assert(error>=-499 && error<=500 && width-width/2<=MOTOR_PWM_HALF_PERIOD_TICKS);
++    }
+     Fake_Qualified();
+     Cbc_Init(&cbc,3u);
+     assert(Protection_Init()==PROTECTION_OK);
+@@ -575,17 +590,28 @@ int main(void)
+ #endif
+     assert(motor_request_sector(0u,100u));
+     assert(!motor_request_start());
+-    event=(LksCurrentPwmEvent){.tick=-2000,.boundary=true};
++    event=(LksCurrentPwmEvent){.tick=(400-MOTOR_PWM_HALF_PERIOD_TICKS),.boundary=true};
+     motor_adc_irq();
+     assert(event.boundary && pending && stages==0u);
+-    event.tick=1;
++    MotorWindowStats prior,after;
++    assert(motor_window_stats(&prior));
++    event.tick=MOTOR_STAGE_LATEST;
+     motor_pwm_irq(); /* Obsolete boundary flag must not commit an update. */
+     assert(pending && stages==0u);
++    assert(motor_window_stats(&after) && after.expired==prior.expired+1u);
+     stage_boundary();
+     assert(stages==1u && fake_adc.IE!=0u);
+     adc_complete();
+     snapshot(&observed);
+     assert(observed.frame_current && observed.frame.sector==0u && !observed.running);
++    assert(motor_window_stats(&after) && after.armed==prior.armed+1u &&
++           after.completed==prior.completed+1u && after.min_margin>0u);
++    uint32_t saved_at=sample_at;
++    sample_at=motor_clock()-MOTOR_FRAME_MAX_AGE_TICKS+1u;
++    assert(sample_usable());
++    --sample_at;
++    assert(!sample_usable() && snapshot(&observed) && !observed.frame_current);
++    sample_at=saved_at;
+     fake.current.hardware_qualified=0u;
+     assert(!motor_request_start() && fake.enable_calls==0u);
+     fake.current.hardware_qualified=1u;
+@@ -630,7 +656,7 @@ int main(void)
+     invalid_sample=false;
+     pwm_boundary();
+     assert(!sampler.pending && fake_adc.IE==0u);
+-    clock_regs.VAL=(clock_regs.VAL-2400u)&0xffffffu;
++    clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_HALF_PERIOD_TICKS)&0xffffffu;
+     pwm_boundary();
+     assert(sampler.pending && fake_adc.IE!=0u);
+     adc_complete();
+diff --git a/tests/unit/test_t01_trace.py b/tests/unit/test_t01_trace.py
+index 354fd23..47159fa 100644
+--- a/tests/unit/test_t01_trace.py
++++ b/tests/unit/test_t01_trace.py
+@@ -27,6 +27,40 @@ class DecodeTest(unittest.TestCase):
+         self.assertEqual(trace.arc([5]), (5, 0))
+         self.assertEqual(10*trace.PWM-trace.TASK, 10)
+ 
++    def test_pwm_matrix(self):
++        import analyze_pwm as pwm
++        self.assertEqual(pwm.delta(0xffffffff,2),3)
++        for period,image in [(4801,"PWM10K-dma01"),(3001,"PWM16K-dma01"),(3001,"PWM16K-trace01")]:
++            data=[]
++            def add(cmd,b="",window=""):
++                data.append(json.dumps(dict(cmd=cmd,window=window,sent=len(data),
++                            raw=base64.b64encode(b.encode()).decode())))
++            status=line(" MOE,sector",1,1,0,255)+line(" EIF,RAW",0,0,0,2)+line(" count,faults",0,0,1,0)
++            add("VERSION","test V03-"+image)
++            for _ in range(2):
++                add("STATUS",status)
++                add("STATS")
++            for i in range(1,4):
++                for mode in ("TEXT","QUERY","BASIC","OFF"):
++                    label=f"{mode}-{i}"
++                    for _ in range(10 if mode=="QUERY" else 2): add("STATUS",status,label)
++                    for j in (0,1):
++                        add("RTWINDOW",line(" expired,armed",period*j, j,0,0)+line(" late,min,period",0,0,0,period),label)
++                        add("RTSTATS",line(" poll,maxPWM",j,0,0,10)+line(" maxADC,0,0,0",5,0,0,0),label)
++                    add("STOPWHY",line(" detail,0,0",0,0,0,0),label)
++                    add("SAMPLEWHY",line(" cycle,tick,stage",0,0,0,0),label)
++                    add("MODE JUSTFLOAT","",label)
++                    add("MODE TEXT","OK TEXT\r\n",label)
++                    add("ARMTRACE","NO TRACE",label)
++            with tempfile.TemporaryDirectory() as tmp:
++                path=Path(tmp)/"synthetic.jsonl"
++                path.write_text("\n".join(data))
++                rows=list(pwm.windows(path))
++                self.assertEqual(len(rows),12)
++                self.assertTrue(all(r["estimated_gap"]==0 for r in rows))
++                with self.assertRaises(ValueError):
++                    trace.carrier_period(path,3001 if period==4801 else 4801)
++
+     def test_wrap(self):
+         row = trace.decode(*pages(1))
+         self.assertEqual((row["entry"], row["arm_ticks"]), (-900, 6))
+diff --git a/tools/automation/analyze_pwm.py b/tools/automation/analyze_pwm.py
+new file mode 100644
+index 0000000..9f4adfe
+--- /dev/null
++++ b/tools/automation/analyze_pwm.py
+@@ -0,0 +1,81 @@
++"""Offline PWM10K/16K IDLE windows. CSV to stdout, no device access."""
++import base64, csv, json, struct, sys
++from collections import defaultdict
++from pathlib import Path
++from contrast_t01 import fields
++from analyze_t01 import carrier_period, decode
++
++
++def delta(a,b):
++    return (b-a) & 0xffffffff
++
++
++def windows(path):
++    groups=defaultdict(lambda:defaultdict(list))
++    period=carrier_period(path)
++    for line in path.read_text(encoding="utf-8-sig").splitlines():
++        j=json.loads(line)
++        b=base64.b64decode(j["raw"],validate=True)
++        if b.strip()==b"BUSY" and j["cmd"] in ("STATUS","SAMPLEWHY","RTWINDOW"):
++            continue
++        if j["cmd"]=="STATUS":
++            if fields(b,b"MOE,sector")!=[1,1,0,255] or any(fields(b,b"EIF,RAW")[:3]) or fields(b,b"count,faults")[0]:
++                raise ValueError("not IDLE")
++        groups[j["window"]][j["cmd"]].append((j["sent"],b))
++    meta=groups.pop("")
++    version=meta["VERSION"][0][1].decode().split()[1]
++    if version not in ("V03-PWM10K-dma01","V03-PWM16K-dma01","V03-PWM16K-trace01"):
++        raise ValueError(version)
++    if len(meta["STATUS"])!=2 or len(meta["STATS"])!=2:
++        raise ValueError("incomplete session")
++    if set(groups)!={f"{mode}-{i}" for mode in ("TEXT","BASIC","OFF","QUERY") for i in range(1,4)}:
++        raise ValueError("incomplete matrix")
++    for name,g in groups.items():
++        mode=name.split("-")[0]
++        if len(g["STATUS"])!=(10 if mode=="QUERY" else 2) or any(fields(g["STOPWHY"][0][1],b"detail,0,0")):
++            raise ValueError(name)
++        (t0,x),(t1,y)=g["RTWINDOW"]
++        def win(b):
++            return fields(b,b"expired,armed")+fields(b,b"late,min,period")
++        a,b=win(x),win(y)
++        if a[-1]!=period or b[-1]!=period: raise ValueError("period mismatch")
++        ticks,seen,expired,arms,received,late=map(delta,a[:6],b[:6])
++        (s0,h),(s1,k)=g["RTSTATS"]
++        p,q=[fields(i,b"poll,maxPWM") for i in (h,k)]
++        first,last=[fields(i[1],b"count,faults") for i in (g["STATUS"][0],g["STATUS"][-1])]
++        seq=[]
++        if mode in ("BASIC","OFF"):
++            data=g["MODE JUSTFLOAT"][0][1]+g["MODE TEXT"][0][1]
++            if not data.endswith(b"OK TEXT\r\n"): raise ValueError("mode")
++            for f in struct.iter_unpack("<16fI",data[:-9]):
++                if f[-1]!=0x7f800000 or f[0]!=1 or f[1]!=255 or f[6]!=0 or f[14]!=0 or not f[15].is_integer():
++                    raise ValueError("frame")
++                seq.append(int(f[15]))
++            if mode=="OFF" and seq: raise ValueError("stream")
++        gaps=[(j-i)%2**24 for i,j in zip(seq,seq[1:])]
++        if any(not 0<step<2**23 for step in gaps): raise ValueError("sequence")
++        tr={}
++        if version.endswith("trace01"):
++            page=g["ARMTRACE"][0][1].decode()
++            if page.strip()!="NO TRACE": tr=decode(page,g["ARMWINDOW"][0][1].decode())
++        yield dict(image=version,window=name,period=period,ticks=ticks,seconds=t1-t0,
++                   estimated_periods=ticks/period,serviced=seen,estimated_gap=ticks/period-seen,
++                   serviced_hz=seen/(t1-t0),expired=expired,armed=arms,received=received,
++                   received_hz=received/(t1-t0),late=late,min_margin_boot=b[6],
++                   pwm_irq=delta(p[0],q[0]),adc_irq=delta(p[1],q[1]),irq_seconds=s1-s0,
++                   max_pwm=q[3],max_adc=fields(k,b"maxADC,0,0,0")[0],
++                   faults=delta(first[3],last[3]),last_reason=fields(g["SAMPLEWHY"][-1][1],b"cycle,tick,stage")[0],
++                   frames=len(seq),internal_missing=sum(step-1 for step in gaps),
++                   trace_serial=tr.get("serial"),protect=tr.get("protect_duration"),state=tr.get("state_duration"),
++                   entry_delay=tr["entry"]+period//2 if tr else None,arm_ticks=tr.get("arm_ticks"),
++                   margin=-tr["after"] if tr else None)
++
++
++if __name__=="__main__":
++    import argparse
++    parser=argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("log",type=Path)
++    rows=list(windows(parser.parse_args().log))
++    writer=csv.DictWriter(sys.stdout,fieldnames=list(rows[0]))
++    writer.writeheader()
++    writer.writerows(rows)
+diff --git a/tools/automation/analyze_t01.py b/tools/automation/analyze_t01.py
+index 73870d8..5ed48f6 100644
+--- a/tools/automation/analyze_t01.py
++++ b/tools/automation/analyze_t01.py
+@@ -81,9 +81,24 @@ def records(path):
+         raise ValueError("truncated recording")
+ 
+ 
+-def analyze(paths):
++def carrier_period(path, override=None):
++    """Prefer the image identity. Old logs default to the historical carrier."""
++    found=set()
++    if path.suffix.lower()==".jsonl":
++        for line in path.read_text(encoding="utf-8-sig").splitlines():
++            j=json.loads(line)
++            if j["cmd"]=="VERSION":
++                version=base64.b64decode(j["raw"],validate=True)
++                found.add(3001 if b"V03-PWM16K-" in version else PWM)
++    if override: found.add(override)
++    if len(found)>1: raise ValueError("carrier mismatch")
++    return next(iter(found),PWM)
++
++
++def analyze(paths, override=None):
+     rows = []
+     for path in paths:
++        period=carrier_period(path,override)
+         previous = None
+         for row in records(path):
+             if previous and row["cycle"] == previous["cycle"]:
+@@ -97,7 +112,8 @@ def analyze(paths):
+                 row["skipped"] = delta-1
+             previous = row
+             row["source"] = path.name
+-            row["phase"] = (row["cycle"]*PWM) % TASK
++            row["period"]=period
++            row["phase"] = (row["cycle"]*period) % TASK
+             rows.append(row)
+     return rows
+ 
+@@ -112,8 +128,10 @@ def arc(phases):
+ if __name__ == "__main__":
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("logs", nargs="+", type=Path)
++    parser.add_argument("--period",type=int,choices=(3001,4801))
+     args = parser.parse_args()
+-    rows = analyze(args.logs)
++    rows = analyze(args.logs,args.period)
++    if len({r["period"] for r in rows})>1: parser.error("separate PWM periods")
+     if not rows:
+         parser.error("no snapshots")
+     out = csv.DictWriter(sys.stdout, lineterminator="\n", fieldnames=sorted(set().union(*(r.keys() for r in rows))))
+@@ -121,6 +139,8 @@ if __name__ == "__main__":
+     out.writerows(rows)
+     phases = [r["phase"] for r in rows if r["reason"] == 4]
+     if phases:
++        period=rows[0]["period"]
++        cycles=round(TASK/period)
+         start, width = arc(phases)
+         print(f"reason4={len(phases)} nominal_phase_start={start} width={width} ticks "
+-              f"({width/48:.3f} us) drift_per_10_pwm={10*PWM-TASK}", file=sys.stderr)
++              f"({width/48:.3f} us) drift_per_{cycles}_pwm={cycles*period-TASK}", file=sys.stderr)
+diff --git a/tools/automation/build_t01_trace.ps1 b/tools/automation/build_t01_trace.ps1
+index 117d9cc..0055d83 100644
+--- a/tools/automation/build_t01_trace.ps1
++++ b/tools/automation/build_t01_trace.ps1
+@@ -1,12 +1,14 @@
+ # Rebuild only. No debug, download, reset or target connection.
+-param([Parameter(Mandatory=$true)][string]$UV4, [switch]$NoTrace, [switch]$IrqTx)
++param([Parameter(Mandatory=$true)][string]$UV4, [switch]$NoTrace, [switch]$IrqTx, [switch]$Pwm10k)
+ $ErrorActionPreference='Stop'
+ $root=Resolve-Path "$PSScriptRoot\..\..\firmware\projects\keil\lks32mc071"
+ $source=Join-Path $root 'LK_StdPeriph.uvprojx'
+ $temp=Join-Path $root 'T01_trace.uvprojx'
+ if($IrqTx -and !$NoTrace){throw 'IRQ fallback requires -NoTrace'}
+-$variant=if($IrqTx){'RT01RIRQ'}elseif($NoTrace){'RT01RDMA'}else{'RT01RTrace'}
++$variant=if($Pwm10k){'PWM10K'}else{'PWM16K'}
++$variant+=if($IrqTx){'IRQ'}elseif($NoTrace){'DMA'}else{'Trace'}
+ $macro=if($IrqTx){'RT01_TX_IRQ'}elseif($NoTrace){''}else{'MOTOR_TIMING_TRACE'}
++if($Pwm10k){$macro=('MOTOR_PWM_10K,'+$macro).TrimEnd(',')}
+ $out=Join-Path $root "Objects$variant"
+ $log=Join-Path $out 'trace-build.log'
+ $xml=[xml](Get-Content -LiteralPath $source -Raw -Encoding utf8)
+diff --git a/tools/automation/capture_t01.ps1 b/tools/automation/capture_t01.ps1
+index 31829bb..855913e 100644
+--- a/tools/automation/capture_t01.ps1
++++ b/tools/automation/capture_t01.ps1
+@@ -3,7 +3,7 @@ param([Parameter(Mandatory=$true)][string]$Port,
+       [Parameter(Mandatory=$true)][string]$Output,
+       [ValidateRange(1,1000)][int]$Samples=40,
+       [switch]$Contrast,
+-      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01')][string]$Version='trace01')
++      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01','PWM10K-dma01','PWM16K-dma01','PWM16K-trace01')][string]$Version='trace01')
+ $ErrorActionPreference='Stop'
+ $uart=[IO.Ports.SerialPort]::new($Port,115200)
+ $uart.NewLine=([char]10).ToString()
+@@ -13,7 +13,7 @@ $uart.WriteTimeout=500
+ $stream=[IO.File]::Open($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output),'CreateNew','Write','Read')
+ $log=[IO.StreamWriter]::new($stream,[Text.UTF8Encoding]::new($false))
+ $log.AutoFlush=$true
+-function Read-TraceReply([ValidateSet('MODE TEXT','VERSION','STATUS','ARMTRACE','ARMWINDOW','STATS','SAMPLEWHY','MODE JUSTFLOAT','GROUP BASIC','GROUP STARTUP','STREAM 0','STREAM 1','RATE 1','RATE 20','RTSTATS')][string]$Command) {
++function Read-TraceReply([ValidateSet('MODE TEXT','VERSION','STATUS','ARMTRACE','ARMWINDOW','STATS','SAMPLEWHY','MODE JUSTFLOAT','GROUP BASIC','GROUP STARTUP','STREAM 0','STREAM 1','RATE 1','RATE 20','RTSTATS','RTWINDOW','STOPWHY')][string]$Command) {
+     $time=[DateTime]::UtcNow.ToString('o')
+     # Pace the single-byte receiver during long masked intervals.
+     foreach($ch in $Command.ToCharArray()){
+@@ -34,7 +34,7 @@ function Read-TraceReply([ValidateSet('MODE TEXT','VERSION','STATUS','ARMTRACE',
+         ConvertTo-Json -Compress | ForEach-Object {$log.WriteLine($_)}
+     return [Text.Encoding]::ASCII.GetString($buf)
+ }
+-function Read-IdleRecord([ValidateSet('STATUS','SAMPLEWHY')][string]$Name) {
++function Read-IdleRecord([ValidateSet('STATUS','SAMPLEWHY','RTWINDOW')][string]$Name) {
+     for($attempt=0;$attempt -lt 5;$attempt++){
+         $response=Read-TraceReply $Name
+         if($response.Trim() -ne 'BUSY'){return $response}
+@@ -74,6 +74,7 @@ function Measure-Contrast([string]$Kind,[int]$Round) {
+     }
+     $null=Read-TraceReply 'RTSTATS'
+     $null=Read-IdleRecord 'SAMPLEWHY'
++    if($Version -like 'PWM*'){$null=Read-IdleRecord 'RTWINDOW'}
+     Start-Sleep -Milliseconds (173*($Round-1))
+     Confirm-TraceIdle
+     $timer=[Diagnostics.Stopwatch]::StartNew()
+@@ -90,6 +91,16 @@ function Measure-Contrast([string]$Kind,[int]$Round) {
+     Confirm-TraceIdle
+     $null=Read-IdleRecord 'SAMPLEWHY'
+     $null=Read-TraceReply 'RTSTATS'
++    if($Version -like 'PWM*'){
++        $null=Read-IdleRecord 'RTWINDOW'
++        if((Read-TraceReply 'STOPWHY') -notmatch 'detail,0,0 00000000,00000000,'){throw 'Unexpected STOP'}
++        if($Version -eq 'PWM16K-trace01'){
++            $page=Read-TraceReply 'ARMTRACE'
++            if($page -match 'TR2 '){
++                if((Read-TraceReply 'ARMWINDOW') -notmatch 'TRA '){throw 'Incomplete trace'}
++            }elseif($page.Trim() -ne 'NO TRACE'){throw 'Unexpected trace'}
++        }
++    }
+ }
+ function Measure-TracePair([string]$Kind,[int]$Index){
+     $window="$Kind-$Index"
+@@ -110,7 +121,7 @@ if($Contrast -and $Version -in 'trace01','dma01','r_dma01'){throw 'Contrast requ
+ try {
+     $uart.Open()
+     if((Read-TraceReply 'MODE TEXT') -notmatch 'OK TEXT'){throw 'No text ACK'}
+-    $expected=if($Version -like 'r_*'){'V03-RT01R-'+$Version.Substring(2)}elseif($Version -eq 'dma01'){'V03-RT01-dma01'}else{"V03-T01-$Version"}
++    $expected=if($Version -like 'PWM*'){"V03-$Version"}elseif($Version -like 'r_*'){'V03-RT01R-'+$Version.Substring(2)}elseif($Version -eq 'dma01'){'V03-RT01-dma01'}else{"V03-T01-$Version"}
+     if((Read-TraceReply 'VERSION') -notmatch "$expected JustFloat-V03/1"){throw 'Unexpected image'}
+     Confirm-TraceIdle
+     $null=Read-TraceReply 'STATS'
+@@ -126,6 +137,16 @@ try {
+         Read-TraceReply 'STATS'
+         return
+     }
++    if($Version -like 'PWM*'){
++        foreach($round in 1..3){
++            $order='TEXT','BASIC','OFF','QUERY'
++            if($round -eq 2){[array]::Reverse($order)}
++            foreach($kind in $order){Measure-Contrast $kind $round}
++        }
++        Confirm-TraceIdle
++        Read-TraceReply 'STATS'
++        return
++    }
+     if($Contrast){
+         $order='TEXT','QUERY','OFF','BASIC','SLOW'
+         try {

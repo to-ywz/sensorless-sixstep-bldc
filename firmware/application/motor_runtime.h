@@ -6,6 +6,12 @@
 #define MOTOR_RUNTIME_H
 #include <stdint.h>
 #include <stdbool.h>
+/** Diagnostic counts since boot. Boundaries are serviced T0 flags, not hardware pulses. */
+typedef struct {
+    uint32_t boundaries, expired, armed, late, completed, min_margin, ticks;
+} MotorWindowStats;
+/** Foreground only. Discard on concurrent PWM/ADC update. */
+bool motor_window_stats(MotorWindowStats *out);
 #include "../motor/startup/align.h"
 #include "../motor/startup/startup_ramp.h"
 typedef enum {

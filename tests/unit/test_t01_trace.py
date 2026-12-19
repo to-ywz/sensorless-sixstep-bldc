@@ -27,6 +27,40 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual(trace.arc([5]), (5, 0))
         self.assertEqual(10*trace.PWM-trace.TASK, 10)
 
+    def test_pwm_matrix(self):
+        import analyze_pwm as pwm
+        self.assertEqual(pwm.delta(0xffffffff,2),3)
+        for period,image in [(4801,"PWM10K-dma01"),(3001,"PWM16K-dma01"),(3001,"PWM16K-trace01")]:
+            data=[]
+            def add(cmd,b="",window=""):
+                data.append(json.dumps(dict(cmd=cmd,window=window,sent=len(data),
+                            raw=base64.b64encode(b.encode()).decode())))
+            status=line(" MOE,sector",1,1,0,255)+line(" EIF,RAW",0,0,0,2)+line(" count,faults",0,0,1,0)
+            add("VERSION","test V03-"+image)
+            for _ in range(2):
+                add("STATUS",status)
+                add("STATS")
+            for i in range(1,4):
+                for mode in ("TEXT","QUERY","BASIC","OFF"):
+                    label=f"{mode}-{i}"
+                    for _ in range(10 if mode=="QUERY" else 2): add("STATUS",status,label)
+                    for j in (0,1):
+                        add("RTWINDOW",line(" expired,armed",period*j, j,0,0)+line(" late,min,period",0,0,0,period),label)
+                        add("RTSTATS",line(" poll,maxPWM",j,0,0,10)+line(" maxADC,0,0,0",5,0,0,0),label)
+                    add("STOPWHY",line(" detail,0,0",0,0,0,0),label)
+                    add("SAMPLEWHY",line(" cycle,tick,stage",0,0,0,0),label)
+                    add("MODE JUSTFLOAT","",label)
+                    add("MODE TEXT","OK TEXT\r\n",label)
+                    add("ARMTRACE","NO TRACE",label)
+            with tempfile.TemporaryDirectory() as tmp:
+                path=Path(tmp)/"synthetic.jsonl"
+                path.write_text("\n".join(data))
+                rows=list(pwm.windows(path))
+                self.assertEqual(len(rows),12)
+                self.assertTrue(all(r["estimated_gap"]==0 for r in rows))
+                with self.assertRaises(ValueError):
+                    trace.carrier_period(path,3001 if period==4801 else 4801)
+
     def test_wrap(self):
         row = trace.decode(*pages(1))
         self.assertEqual((row["entry"], row["arm_ticks"]), (-900, 6))
