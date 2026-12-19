@@ -33,4 +33,10 @@ ProtectionResult Protection_Process(void);
 ProtectionState Protection_GetState(void);
 /* 在临界区复制记录；out为NULL时不写。 */
 void Protection_GetFaultInfo(ProtectionFaultInfo *out);
+/** STATUS wire fields only. Never use this subset for protection decisions. */
+typedef struct {
+    uint32_t carrier, moe, latched, reason, eif, raw;
+} ProtectionStatus;
+/** Capture STATUS in one short critical section. Non-null output required. */
+void Protection_ReadStatus(ProtectionStatus *out);
 #endif

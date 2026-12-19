@@ -56,6 +56,12 @@ ProtectionResult LksProtection_Init(ProtectionSnapshot *boot)
     LksProtection_ExitCritical(key);
     return fake.init_result;
 }
+void LksProtection_StatusLocked(uint32_t *carrier, uint32_t *moe)
+{
+    CHECK(fake.primask && fake.depth);
+    *carrier=fake.current.mcpwm_readable && (fake.current.tclk & 0x40u);
+    *moe=fake.current.mcpwm_readable && fake.current.moe;
+}
 void LksProtection_Read(ProtectionSnapshot *out)
 {
     uint32_t key=platform_enter();

@@ -3,7 +3,7 @@ param([Parameter(Mandatory=$true)][string]$Port,
       [Parameter(Mandatory=$true)][string]$Output,
       [ValidateRange(1,1000)][int]$Samples=40,
       [switch]$Contrast,
-      [ValidateSet('trace01','trace02','lock01','dma01')][string]$Version='trace01')
+      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01')][string]$Version='trace01')
 $ErrorActionPreference='Stop'
 $uart=[IO.Ports.SerialPort]::new($Port,115200)
 $uart.NewLine=([char]10).ToString()
@@ -18,14 +18,14 @@ function Read-TraceReply([ValidateSet('MODE TEXT','VERSION','STATUS','ARMTRACE',
     # Pace the single-byte receiver during long masked intervals.
     foreach($ch in $Command.ToCharArray()){
         $uart.Write([string]$ch)
-        if($Contrast -and $Version -eq 'trace02'){
+        if($Contrast -and $Version -in 'trace02','r_trace01'){
             $pace=[Diagnostics.Stopwatch]::StartNew()
             while($pace.Elapsed.TotalMilliseconds -lt 2){[Threading.Thread]::SpinWait(60)}
         }else{[Threading.Thread]::Sleep(2)}
     }
     $sent=[Diagnostics.Stopwatch]::GetTimestamp()/[double][Diagnostics.Stopwatch]::Frequency
     $uart.Write($uart.NewLine)
-    if($Contrast -and $Version -eq 'trace02'){[Threading.Thread]::Sleep(35)}
+    if($Contrast -and $Version -in 'trace02','r_trace01'){[Threading.Thread]::Sleep(35)}
     else{Start-Sleep -Milliseconds 100}
     $buf=[byte[]]::new($uart.BytesToRead)
     $count=0
@@ -106,15 +106,15 @@ function Measure-TracePair([string]$Kind,[int]$Index){
     $null=Read-TraceReply 'RTSTATS'
     Confirm-TraceIdle
 }
-if($Contrast -and $Version -in 'trace01','dma01'){throw 'Contrast requires lock01 or trace02'}
+if($Contrast -and $Version -in 'trace01','dma01','r_dma01'){throw 'Contrast requires lock01, trace02 or r_trace01'}
 try {
     $uart.Open()
     if((Read-TraceReply 'MODE TEXT') -notmatch 'OK TEXT'){throw 'No text ACK'}
-    $expected=if($Version -eq 'dma01'){'V03-RT01-dma01'}else{"V03-T01-$Version"}
+    $expected=if($Version -like 'r_*'){'V03-RT01R-'+$Version.Substring(2)}elseif($Version -eq 'dma01'){'V03-RT01-dma01'}else{"V03-T01-$Version"}
     if((Read-TraceReply 'VERSION') -notmatch "$expected JustFloat-V03/1"){throw 'Unexpected image'}
     Confirm-TraceIdle
     $null=Read-TraceReply 'STATS'
-    if($Contrast -and $Version -eq 'trace02'){
+    if($Contrast -and $Version -in 'trace02','r_trace01'){
         foreach($setting in 'STREAM 0','RATE 20'){
             if((Read-TraceReply $setting) -notmatch 'OK'){throw $setting}
         }
@@ -143,7 +143,7 @@ try {
         Read-TraceReply 'STATS'
         return
     }
-    if($Version -in 'lock01','dma01'){
+    if($Version -in 'lock01','dma01','r_dma01'){
         foreach($label in 'TEXT-1','BASIC-1','STARTUP-1','TEXT-2','OFF-1','BASIC-2','OFF-2'){
             Measure-IdleWindow $label 3
         }

@@ -507,7 +507,7 @@ static void check_trace(void)
     MotorTimingTrace t;
     diagnostic_init(snapshot,MOTOR_CLOCK_HZ);
     query_trace("VERSION\n");
-    assert(strstr(reply_bytes,"V03-RT01-trace01"));
+    assert(strstr(reply_bytes,"V03-RT01R-trace01"));
     query_trace("ARMTRACE\n");
     assert(!strcmp(reply_bytes,"NO TRACE\r\n"));
     assert(!motor_trace_read(&t));

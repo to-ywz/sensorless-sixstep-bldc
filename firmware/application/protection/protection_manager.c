@@ -130,6 +130,18 @@ ProtectionState Protection_GetState(void)
     LksProtection_ExitCritical(key);
     return s;
 }
+/** Keep boot and full first-fault snapshots out of periodic text queries. */
+void Protection_ReadStatus(ProtectionStatus *out)
+{
+    uint32_t key=LksProtection_EnterCritical();
+    LksProtection_StatusLocked(&out->carrier,&out->moe);
+    out->latched=fault.latched;
+    out->reason=fault.reason;
+    out->eif=fault.first_fault.eif;
+    out->raw=fault.first_fault.raw_valid ? fault.first_fault.raw : 2u;
+    LksProtection_ExitCritical(key);
+}
+
 void Protection_GetFaultInfo(ProtectionFaultInfo *out)
 {
     uint32_t key=LksProtection_EnterCritical();

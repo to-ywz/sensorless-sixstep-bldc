@@ -6,17 +6,18 @@ from analyze_t01 import decode, PWM, TASK
 import csv, json, base64, sys
 
 
-def pairs(path):
+def pairs(path, version="V03-T01-trace02"):
     groups=defaultdict(lambda:defaultdict(list))
     for line in path.read_text(encoding="utf-8-sig").splitlines():
         j=json.loads(line)
         data=base64.b64decode(j["raw"],validate=True)
+        if j["cmd"]=="STATUS" and data.strip()==b"BUSY": continue
         if j["cmd"]=="STATUS":
             if fields(data,b"MOE,sector")!=[1,1,0,255] or any(fields(data,b"EIF,RAW")[:3]) or fields(data,b"count,faults")[0]:
                 raise ValueError("Not idle")
         groups[j["window"]][j["cmd"]].append((j["sent"],data))
     meta=groups.pop("")
-    if b"V03-T01-trace02" not in meta["VERSION"][0][1]:
+    if version.encode() not in meta["VERSION"][0][1]:
         raise ValueError("Wrong version")
     print("STATS",[fields(x,b"error,rejected") for _,x in meta["STATS"]])
     seen=set()
@@ -46,7 +47,8 @@ def pairs(path):
 
 
 def report(path):
-    rows=list(pairs(path))
+    version="V03-RT01R-trace01" if "--rt01r" in sys.argv else "V03-T01-trace02"
+    rows=list(pairs(path,version))
     with path.with_suffix(".csv").open("w",newline="") as f:
         w=csv.DictWriter(f,fieldnames=sorted(set().union(*(r.keys() for r in rows))))
         w.writeheader()
@@ -67,7 +69,7 @@ def report(path):
     rates={(r["pair"],r["mode"]):r["faults"]/r["seconds"] for r in rows}
     svg=['<svg xmlns="http://www.w3.org/2000/svg" width="780" height="390" style="font:14px sans-serif;fill:#23364a">',
          '<rect width="100%" height="100%" fill="#f8fafc"/>',
-         '<text x="36" y="32" font-size="19">trace02 · 每秒时序异常次数（含切换与读取）</text>',
+         f'<text x="36" y="32" font-size="19">{version} · 每秒时序异常次数（含切换与读取）</text>',
          '<text x="40" y="60" style="fill:#145799">● TEXT</text><text x="150" y="60" style="fill:#b64b12">● OFF</text>']
     top=10*(int(max(rates.values())/10)+1)
     for j in range(0,top+1,10):

@@ -9,6 +9,15 @@ static ProtectionFaultInfo info(void)
     ProtectionFaultInfo f;
     memset(&f,0,sizeof(f));
     Protection_GetFaultInfo(&f);
+    ProtectionStatus summary;
+    uint32_t enters=fake.enters, reads=fake.read_calls, key=fake.primask;
+    Protection_ReadStatus(&summary);
+    CHECK(fake.enters==enters+1u && fake.read_calls==reads && fake.primask==key);
+    CHECK(summary.latched==f.latched && summary.reason==f.reason);
+    CHECK(summary.eif==f.first_fault.eif);
+    CHECK(summary.raw==(f.first_fault.raw_valid ? f.first_fault.raw : 2u));
+    CHECK(summary.moe==(fake.current.mcpwm_readable && fake.current.moe));
+    CHECK(summary.carrier==(fake.current.mcpwm_readable && (fake.current.tclk & 0x40u)));
     return f;
 }
 static void disarmed(void)

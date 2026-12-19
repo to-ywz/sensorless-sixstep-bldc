@@ -54,7 +54,8 @@ def inspect(path, version):
 if __name__=='__main__':
     out=Path(sys.argv[2])
     rows=[]
-    for v,p in [('lock01',Path(sys.argv[1])),('dma01',out)]:
+    versions=('V03-RT01-dma01','V03-RT01R-dma01') if '--rt01r' in sys.argv else ('V03-T01-lock01','V03-RT01-dma01')
+    for v,p in zip(versions,(Path(sys.argv[1]),out)):
         r=list(inspect(p,v))
         for name in ['TEXT','BASIC','STARTUP','OFF','ALL']:
             g=[i[2:5] for i in r if i[1] in labels and (name=='ALL' or i[1].startswith(name))]

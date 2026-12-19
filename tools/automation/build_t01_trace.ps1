@@ -5,7 +5,7 @@ $root=Resolve-Path "$PSScriptRoot\..\..\firmware\projects\keil\lks32mc071"
 $source=Join-Path $root 'LK_StdPeriph.uvprojx'
 $temp=Join-Path $root 'T01_trace.uvprojx'
 if($IrqTx -and !$NoTrace){throw 'IRQ fallback requires -NoTrace'}
-$variant=if($IrqTx){'RT01IRQ'}elseif($NoTrace){'RT01DMA'}else{'RT01Trace'}
+$variant=if($IrqTx){'RT01RIRQ'}elseif($NoTrace){'RT01RDMA'}else{'RT01RTrace'}
 $macro=if($IrqTx){'RT01_TX_IRQ'}elseif($NoTrace){''}else{'MOTOR_TIMING_TRACE'}
 $out=Join-Path $root "Objects$variant"
 $log=Join-Path $out 'trace-build.log'

@@ -235,12 +235,12 @@ static void command(void)
     case DIAG_VERSION:
 #ifndef BENCH_DEBUG_UART
 #ifdef MOTOR_TIMING_TRACE
-        reply("V0.3.0-dev V03-RT01-trace01 JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev V03-RT01R-trace01 JustFloat-V03/1\r\n");
 #else
 #ifdef RT01_TX_IRQ
-        reply("V0.3.0-dev V03-RT01-irq01 JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev V03-RT01R-irq01 JustFloat-V03/1\r\n");
 #else
-        reply("V0.3.0-dev V03-RT01-dma01 JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev V03-RT01R-dma01 JustFloat-V03/1\r\n");
 #endif
 #endif
 #else
@@ -251,15 +251,12 @@ static void command(void)
         if (text) {
             if (!source(&state)) { reply("BUSY\r\n"); break; }
 #ifndef LKS_BENCH_BUILD
-            ProtectionSnapshot hw;
-            LksProtection_Read(&hw);
-            ProtectionFaultInfo fault;
-            Protection_GetFaultInfo(&fault);
+            ProtectionStatus hw;
+            Protection_ReadStatus(&hw);
             reply_fields("MOTOR state,carrier,MOE,sector ",state.motor_state,
-                         hw.mcpwm_readable && (hw.tclk & 0x40u),hw.moe,state.applied_sector);
-            reply_fields("FAULT latched,reason,EIF,RAW ",fault.latched,fault.reason,
-                         fault.first_fault.eif,
-                         fault.first_fault.raw_valid ? fault.first_fault.raw : 2u);
+                         hw.carrier,hw.moe,state.applied_sector);
+            reply_fields("FAULT latched,reason,EIF,RAW ",hw.latched,hw.reason,
+                         hw.eif,hw.raw);
 #endif
             reply_fields("STATUS running,current,count,faults ",
                                  state.running, state.frame_current,

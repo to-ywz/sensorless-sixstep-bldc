@@ -49,6 +49,18 @@ static uint32_t safe_config_matches(const ProtectionSnapshot *s)
         (s->fail012 & 0xC70u) == 0x400u &&
         (s->tclk & 0x47u) == 4u;
 }
+/** Diagnostic only. Caller serializes the two register reads with fault data. */
+void LksProtection_StatusLocked(uint32_t *carrier, uint32_t *moe)
+{
+    if (initialized && (SYS_CLK_FEN & SYS_Module_MCPWM0)) {
+        *moe=(MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT)!=0u;
+        *carrier=(MCPWM0_TCLK & 0x40u)!=0u;
+    } else {
+        *carrier=0u;
+        *moe=0u;
+    }
+}
+
 void LksProtection_Read(ProtectionSnapshot *s)
 {
     uint32_t key;
@@ -63,18 +75,27 @@ void LksProtection_ReadLocked(ProtectionSnapshot *s)
 {
     /* 禁用CPU中断仅防软件交叉访问，多寄存器快照不是硬件原子采样。
      * FAIL仍可在读取过程中发生；不能据此证明精确先后时序。 */
-    memset(s,0,sizeof(*s));
-    s->sys_clk_fen=SYS_CLK_FEN;
+    /* Every readable path assigns all fields. Only gated reads need a blank
+     * snapshot. Keep the original single gate sample and register order. */
+    uint32_t clocks=SYS_CLK_FEN;
+    if (!initialized || !(clocks & SYS_Module_MCPWM0)) {
+        memset(s,0,sizeof(*s));
+        s->sys_clk_fen=clocks;
+        s->blockers=UNRESOLVED;
+        return;
+    }
+    s->sys_clk_fen=clocks;
     s->blockers=UNRESOLVED;
-    /* Never access a gated peripheral. Early reads expose SYS state only. */
-    if (initialized && (s->sys_clk_fen & SYS_Module_MCPWM0)) {
+    s->raw=0u;
+    {
         s->mcpwm_readable=1u;
         s->fail012=MCPWM0_FAIL012; s->eif=MCPWM0_EIF;
         s->ch_def=MCPWM0_CH_DEF; s->ch_mask=MCPWM0_CH_MASK;
         s->tclk=MCPWM0_TCLK; s->flt=MCPWM0_FLT;
         s->sdcfg=MCPWM0_SDCFG; s->auen=MCPWM0_AUEN;
         s->moe=(s->fail012 & MCPWM0_FAIL012_MOE_BIT) != 0u;
-        s->safe_config_matches=safe_config_matches(s);
+        /* FAIL1_EN (bit 5) excludes the disabled pattern 0x400/0xC70. */
+        s->safe_config_matches=(s->fail012 & 0x20u) ? 0u : safe_config_matches(s);
     }
     /* No qualified CMP/DAC setup yet: raw=0 is a placeholder, NOT a
      * measurement. Even enabling CMP digital clock alone cannot qualify it. */
@@ -82,7 +103,7 @@ void LksProtection_ReadLocked(ProtectionSnapshot *s)
     s->hardware_qualified=0u;
     s->config_valid=0u;
 #ifndef LKS_BENCH_BUILD
-    if (initialized && s->mcpwm_readable && (s->fail012 & 0xc38u)==0x420u) {
+    if ((s->fail012 & 0xc38u)==0x420u) {
         s->raw=LksProtection_P0ReadRaw();
         s->raw_valid=s->raw<=1u;
         /* Disarmed scheduling eligibility only; SetMoe(1) remains blocked. */
