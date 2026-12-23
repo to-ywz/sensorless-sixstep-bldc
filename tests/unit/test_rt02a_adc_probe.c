@@ -1,0 +1,105 @@
+/* Host event-model test of the actual RT-02A handlers. */
+#include <assert.h>
+#include <stdio.h>
+#include <stdbool.h>
+#include "lks32mc07x_lib.h"
+#undef ADC0
+static struct {uint32_t TRIG, IE, IF, CFG, DR;} adc;
+#define ADC0 (&adc)
+#define ADC_SF1_IF 1u
+#define ADC_SERR_IF (1u<<5)
+#define ADC_HERR_IF (1u<<6)
+#define ADCx_CFG_FSM_RS_BIT (1u<<11)
+#define ADC_TRIG_MCPWM0_T0 1u
+#define MCPWM0_IF0_T0_IF_BIT 1u
+#define MCPWM0_EIF_FAIL1_IF_BIT (1u<<5)
+#define DAT0 0u
+#define CHN0 0u
+#define ADC_CHANNEL_2 2u
+#define ADC_GAIN3V6 0u
+uint32_t MCPWM0_IF0, MCPWM0_CNT0, MCPWM0_FAIL012;
+static uint32_t MCPWM0_EIF, total_ticks;
+static bool stop_input;
+static FakeSysTick clock;
+FakeSysTick *fake_systick(void){return &clock;}
+bool board_stop_pressed(void){return stop_input;}
+static void ADC_ClearIRQFlag(void *dev,uint32_t flags){assert(dev==ADC0);adc.IF &= ~flags;}
+static uint32_t ADC_GetConversionValue(void *dev,unsigned slot){assert(dev==ADC0 && slot==0);return adc.DR;}
+static void ADC_CHN_GAIN_CFG(void *dev,unsigned slot,unsigned channel,unsigned gain)
+{(void)dev;(void)slot;(void)channel;(void)gain;}
+static int probe_entry(void);
+#define main probe_entry
+#include "../../firmware/tests/rt02a_adc_probe.c"
+#undef main
+
+static void reset(void)
+{
+    adc.TRIG=0;
+    adc.IE=1;
+    adc.IF=adc.CFG=0;
+    MCPWM0_EIF=MCPWM0_FAIL012=0;
+    stop_input=false;
+    result=WAIT_BOUNDARY;
+    g_rt02a_adc=(Rt02aEvidence){.irq_min_phase=UINT32_MAX};
+    total_ticks=3;
+}
+
+static void boundary(void)
+{
+    clock.VAL=(0u-total_ticks)&TIME_MASK;
+    total_ticks+=MOTOR_PWM_PERIOD_TICKS;
+    MCPWM0_CNT0=(uint16_t)-MOTOR_PWM_HALF_PERIOD_TICKS;
+    MCPWM0_IF0=MCPWM0_IF0_T0_IF_BIT;
+    motor_pwm_irq();
+    /* Plain C register assignment cannot emulate the PWM W1C bus. */
+    MCPWM0_IF0=0;
+}
+
+static void conversion(uint32_t flags)
+{
+    MCPWM0_CNT0=240;
+    adc.DR=0x3450;
+    adc.IF=flags;
+    motor_adc_irq();
+}
+
+int main(void)
+{
+    reset();
+    (void)&probe_entry;
+    for (unsigned n=1;n<=RUN_PERIODS;n++) {
+        boundary();
+        assert(result==OBSERVING && adc.TRIG==ADC_TRIG_MCPWM0_T0);
+        if (n % RT02A_TRIGGER_DIV==0) conversion(ADC_SF1_IF);
+    }
+    boundary();
+    assert(result==COMPLETE && !adc.TRIG && !adc.IE);
+    assert(g_rt02a_adc.samples==RUN_PERIODS/RT02A_TRIGGER_DIV);
+    assert(g_rt02a_adc.elapsed_ticks==RUN_PERIODS*MOTOR_PWM_PERIOD_TICKS);
+    conversion(ADC_SF1_IF);
+    assert(g_rt02a_adc.samples==RUN_PERIODS/RT02A_TRIGGER_DIV);
+
+    reset();
+    boundary();
+    if (RT02A_TRIGGER_DIV==2) boundary();
+    conversion(ADC_SF1_IF);
+    conversion(ADC_SF1_IF);
+    assert(result==BAD_SLOT && g_rt02a_adc.samples==1 && !adc.TRIG);
+
+    reset();
+    boundary();
+    if (RT02A_TRIGGER_DIV==2) boundary();
+    boundary();
+    assert(result==MISSING_SAMPLE && !adc.TRIG);
+
+    reset(); boundary(); conversion(ADC_SF1_IF|ADC_HERR_IF);
+    assert(result==BAD_ADC && g_rt02a_adc.samples==0 && !adc.TRIG);
+    reset(); boundary(); stop_input=true; conversion(ADC_SF1_IF);
+    assert(result==STOPPED && g_rt02a_adc.samples==0 && !adc.TRIG);
+    reset(); boundary(); MCPWM0_EIF=MCPWM0_EIF_FAIL1_IF_BIT; conversion(ADC_SF1_IF);
+    assert(result==HW_FAULT && g_rt02a_adc.samples==0 && !adc.TRIG);
+    reset(); boundary(); total_ticks+=MOTOR_PWM_PERIOD_TICKS; boundary();
+    assert(result==BAD_BOUNDARY && !adc.TRIG);
+    printf("RT-02A div %u: %u periods, %u modeled samples, wrap and reject paths PASS\n",
+           RT02A_TRIGGER_DIV,RUN_PERIODS,RUN_PERIODS/RT02A_TRIGGER_DIV);
+}
