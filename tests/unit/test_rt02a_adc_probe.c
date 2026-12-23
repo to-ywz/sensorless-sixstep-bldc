@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdbool.h>
+#include <string.h>
 #include "lks32mc07x_lib.h"
 #undef ADC0
 static struct {uint32_t TRIG, IE, IF, CFG, DR;} adc;
@@ -32,6 +33,32 @@ static int probe_entry(void);
 #include "../../firmware/tests/rt02a_adc_probe.c"
 #undef main
 
+static bool fail_stop;
+static bool masked_pwm_source;
+static bool carrier_on;
+static bool checking_readback;
+
+bool lks_motor_pwm_boundary_irq(bool enable)
+{
+    assert(!enable && g_rt02a_adc.result<COMPLETE);
+    masked_pwm_source=true;
+    return true;
+}
+
+ProtectionResult Protection_RequestStop(void)
+{
+    assert(masked_pwm_source && g_rt02a_adc.result<COMPLETE);
+    carrier_on=fail_stop;
+    return fail_stop ? PROTECTION_IO_ERROR : PROTECTION_OK;
+}
+
+void LksProtection_Read(ProtectionSnapshot *stopped)
+{
+    assert(checking_readback && g_rt02a_adc.result<COMPLETE);
+    *stopped=(ProtectionSnapshot){.mcpwm_readable=1, .eif=MCPWM0_EIF,
+        .tclk=carrier_on ? MCPWM0_TCLK_BASE_CNT0_EN_BIT : 0u};
+}
+
 static void reset(void)
 {
     adc.TRIG=0;
@@ -39,6 +66,8 @@ static void reset(void)
     adc.IF=adc.CFG=0;
     MCPWM0_EIF=MCPWM0_FAIL012=0;
     stop_input=false;
+    fail_stop=masked_pwm_source=false;
+    carrier_on=checking_readback=true;
     result=WAIT_BOUNDARY;
     g_rt02a_adc=(Rt02aEvidence){.irq_min_phase=UINT32_MAX};
     total_ticks=3;
@@ -76,8 +105,33 @@ int main(void)
     assert(result==COMPLETE && !adc.TRIG && !adc.IE);
     assert(g_rt02a_adc.samples==RUN_PERIODS/RT02A_TRIGGER_DIV);
     assert(g_rt02a_adc.elapsed_ticks==RUN_PERIODS*MOTOR_PWM_PERIOD_TICKS);
+    assert(g_rt02a_adc.result<COMPLETE);
+    Rt02aEvidence frozen=g_rt02a_adc;
     conversion(ADC_SF1_IF);
-    assert(g_rt02a_adc.samples==RUN_PERIODS/RT02A_TRIGGER_DIV);
+    boundary();
+    Rt02aEvidence after=g_rt02a_adc;
+    assert(memcmp(&frozen,&after,sizeof frozen)==0);
+    /* A pending post-stop conversion is captured separately, invalidating success. */
+    finalize_probe(true);
+    assert(g_rt02a_adc.result==BAD_ADC && g_rt02a_adc.reason==COMPLETE);
+    assert(g_rt02a_adc.stop_confirmed && g_rt02a_adc.shutdown_adc_flags==ADC_SF1_IF);
+    frozen=g_rt02a_adc;
+    conversion(ADC_HERR_IF);
+    boundary();
+    finalize_probe(true);
+    after=g_rt02a_adc;
+    assert(memcmp(&frozen,&after,sizeof frozen)==0);
+
+    reset(); stop_probe(COMPLETE); finalize_probe(true);
+    assert(g_rt02a_adc.result==COMPLETE && g_rt02a_adc.stop_confirmed);
+    reset(); stop_probe(COMPLETE); fail_stop=true; finalize_probe(true);
+    assert(g_rt02a_adc.result==SHUTDOWN_FAILED && !g_rt02a_adc.stop_confirmed);
+    reset(); stop_probe(COMPLETE); adc.CFG=ADCx_CFG_FSM_RS_BIT; finalize_probe(true);
+    assert(g_rt02a_adc.result==SHUTDOWN_FAILED && !g_rt02a_adc.stop_confirmed);
+    reset(); stop_probe(COMPLETE); MCPWM0_EIF=MCPWM0_EIF_FAIL1_IF_BIT; finalize_probe(true);
+    assert(g_rt02a_adc.result==HW_FAULT && g_rt02a_adc.final_eif==MCPWM0_EIF_FAIL1_IF_BIT);
+    reset(); result=SETUP_FAILED; finalize_probe(false);
+    assert(g_rt02a_adc.result==SHUTDOWN_FAILED && g_rt02a_adc.reason==SETUP_FAILED);
 
     reset();
     boundary();
@@ -100,6 +154,6 @@ int main(void)
     assert(result==HW_FAULT && g_rt02a_adc.samples==0 && !adc.TRIG);
     reset(); boundary(); total_ticks+=MOTOR_PWM_PERIOD_TICKS; boundary();
     assert(result==BAD_BOUNDARY && !adc.TRIG);
-    printf("RT-02A div %u: %u periods, %u modeled samples, wrap and reject paths PASS\n",
+    printf("RT-02A div %u: %u periods, %u modeled samples, wrap, shutdown and freeze PASS\n",
            RT02A_TRIGGER_DIV,RUN_PERIODS,RUN_PERIODS/RT02A_TRIGGER_DIV);
 }

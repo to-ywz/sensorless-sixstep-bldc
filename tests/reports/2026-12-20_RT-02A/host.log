@@ -1,2 +1,2 @@
-RT-02A div 1: 32768 periods, 32768 modeled samples, wrap and reject paths PASS
-RT-02A div 2: 32768 periods, 16384 modeled samples, wrap and reject paths PASS
+RT-02A div 1: 32768 periods, 32768 modeled samples, wrap, shutdown and freeze PASS
+RT-02A div 2: 32768 periods, 16384 modeled samples, wrap, shutdown and freeze PASS

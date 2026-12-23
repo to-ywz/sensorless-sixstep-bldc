@@ -72,3 +72,8 @@ STARTUP 仍为 16 通道 JustFloat，组 ID 2。先在文本模式选 GROUP STAR
 [RT-01](../reports/2026-12-16_RT-01.md) 结项，保留 dma01 停机基线。[T02 复审](../reports/V03-M3-ALIGN.md#t02-首次有限能量激励复审) 待批，禁止输出。
 
 - JF-01 延期，无排期。JustFloat 设定 20 Hz，22.035 s 收到 254 帧，约 11.53 帧/s，窗口内缺号 184，原因未定。后续按相同窗口复核帧率及连续性。[原始记录](../reports/2026-12-16_RT-01-dma01/idle.jsonl)。
+
+## RT-02 Backlog
+
+- **RT-02A** 已由离线候选转为有条件通过。终态证据由前台关断确认后发布。16 kHz 逐周期固定相停机实测通过计数与停机读回。完整 ISR、独立触发边沿和隔周期对照待测。T02 保持 BLOCKED。[审核与测量方案](../reports/2026-12-20_RT-02A/README.md)
+- **RT-02 后续** ADC 与正式 Runtime 集成、换相归属及负载比较待 RT-02A 硅片证据。Timer 换相、CMP 过零及 ADC DMA 尚未立项。
