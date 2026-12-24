@@ -28,7 +28,8 @@ typedef struct {
     uint32_t reason, stop_status, stop_confirmed, shutdown_adc_flags;
     uint32_t final_adc_trig, final_adc_ie, final_adc_cfg, final_adc_if;
     uint32_t final_mcpwm_readable, final_fail012, final_tclk, final_eif;
-    uint32_t final_hardware_qualified, result;
+    uint32_t final_hardware_qualified, final_protection_status, final_protection_state;
+    uint32_t final_raw_valid, final_raw, result;
 } Rt02aEvidence;
 
 /* Only foreground publishes the terminal result after freezing all evidence. */
@@ -156,12 +157,6 @@ static void finalize_probe(bool adc_initialized)
     ProtectionSnapshot stopped;
     bool pwm_irq_off=lks_motor_pwm_boundary_irq(false);
     g_rt02a_adc.stop_status=Protection_RequestStop();
-    LksProtection_Read(&stopped);
-    g_rt02a_adc.final_mcpwm_readable=stopped.mcpwm_readable;
-    g_rt02a_adc.final_fail012=stopped.fail012;
-    g_rt02a_adc.final_eif=stopped.eif;
-    g_rt02a_adc.final_tclk=stopped.tclk;
-    g_rt02a_adc.final_hardware_qualified=stopped.hardware_qualified;
 
     bool adc_off=false;
     if (adc_initialized) {
@@ -185,6 +180,18 @@ static void finalize_probe(bool adc_initialized)
     NVIC_ClearPendingIRQ(ADC0_IRQn);
     NVIC_ClearPendingIRQ(MCPWM0_IRQn);
 
+    /* Recheck after the ADC drain so a fault arriving during shutdown is latched. */
+    g_rt02a_adc.final_protection_status=Protection_Process();
+    g_rt02a_adc.final_protection_state=Protection_GetState();
+    LksProtection_Read(&stopped);
+    g_rt02a_adc.final_mcpwm_readable=stopped.mcpwm_readable;
+    g_rt02a_adc.final_fail012=stopped.fail012;
+    g_rt02a_adc.final_eif=stopped.eif;
+    g_rt02a_adc.final_tclk=stopped.tclk;
+    g_rt02a_adc.final_hardware_qualified=stopped.hardware_qualified;
+    g_rt02a_adc.final_raw_valid=stopped.raw_valid;
+    g_rt02a_adc.final_raw=stopped.raw;
+
     g_rt02a_adc.reason=result;
     g_rt02a_adc.stop_confirmed=adc_off && pwm_irq_off && stopped.mcpwm_readable &&
         g_rt02a_adc.stop_status!=PROTECTION_IO_ERROR &&
@@ -194,6 +201,9 @@ static void finalize_probe(bool adc_initialized)
     if (!g_rt02a_adc.stop_confirmed) terminal=SHUTDOWN_FAILED;
     else if (terminal==COMPLETE) {
         if (g_rt02a_adc.stop_status!=PROTECTION_OK ||
+            g_rt02a_adc.final_protection_status!=PROTECTION_OK ||
+            g_rt02a_adc.final_protection_state!=DISARMED ||
+            !stopped.raw_valid || stopped.raw ||
             (stopped.eif & MCPWM0_EIF_FAIL1_IF_BIT)) terminal=HW_FAULT;
         else if (board_stop_pressed()) terminal=STOPPED;
         else if (g_rt02a_adc.shutdown_adc_flags) terminal=BAD_ADC;

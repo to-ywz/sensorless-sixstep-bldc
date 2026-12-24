@@ -20,11 +20,16 @@ static struct {uint32_t TRIG, IE, IF, CFG, DR;} adc;
 #define ADC_GAIN3V6 0u
 uint32_t MCPWM0_IF0, MCPWM0_CNT0, MCPWM0_FAIL012;
 static uint32_t MCPWM0_EIF, total_ticks;
-static bool stop_input;
+static bool stop_input, inject_fail_on_clear;
 static FakeSysTick clock;
 FakeSysTick *fake_systick(void){return &clock;}
 bool board_stop_pressed(void){return stop_input;}
-static void ADC_ClearIRQFlag(void *dev,uint32_t flags){assert(dev==ADC0);adc.IF &= ~flags;}
+static void ADC_ClearIRQFlag(void *dev,uint32_t flags)
+{
+    assert(dev==ADC0);
+    adc.IF &= ~flags;
+    if (inject_fail_on_clear) MCPWM0_EIF|=MCPWM0_EIF_FAIL1_IF_BIT;
+}
 static uint32_t ADC_GetConversionValue(void *dev,unsigned slot){assert(dev==ADC0 && slot==0);return adc.DR;}
 static void ADC_CHN_GAIN_CFG(void *dev,unsigned slot,unsigned channel,unsigned gain)
 {(void)dev;(void)slot;(void)channel;(void)gain;}
@@ -37,6 +42,7 @@ static bool fail_stop;
 static bool masked_pwm_source;
 static bool carrier_on;
 static bool checking_readback;
+static ProtectionState protection_state;
 
 bool lks_motor_pwm_boundary_irq(bool enable)
 {
@@ -52,10 +58,19 @@ ProtectionResult Protection_RequestStop(void)
     return fail_stop ? PROTECTION_IO_ERROR : PROTECTION_OK;
 }
 
+ProtectionResult Protection_Process(void)
+{
+    assert(masked_pwm_source && g_rt02a_adc.result<COMPLETE);
+    if (MCPWM0_EIF & MCPWM0_EIF_FAIL1_IF_BIT) protection_state=FAULT_LATCHED;
+    return protection_state==FAULT_LATCHED ? PROTECTION_FAULT : PROTECTION_OK;
+}
+
+ProtectionState Protection_GetState(void) { return protection_state; }
+
 void LksProtection_Read(ProtectionSnapshot *stopped)
 {
     assert(checking_readback && g_rt02a_adc.result<COMPLETE);
-    *stopped=(ProtectionSnapshot){.mcpwm_readable=1, .eif=MCPWM0_EIF,
+    *stopped=(ProtectionSnapshot){.mcpwm_readable=1, .raw_valid=1, .eif=MCPWM0_EIF,
         .tclk=carrier_on ? MCPWM0_TCLK_BASE_CNT0_EN_BIT : 0u};
 }
 
@@ -65,7 +80,8 @@ static void reset(void)
     adc.IE=1;
     adc.IF=adc.CFG=0;
     MCPWM0_EIF=MCPWM0_FAIL012=0;
-    stop_input=false;
+    stop_input=inject_fail_on_clear=false;
+    protection_state=DISARMED;
     fail_stop=masked_pwm_source=false;
     carrier_on=checking_readback=true;
     result=WAIT_BOUNDARY;
@@ -130,6 +146,13 @@ int main(void)
     assert(g_rt02a_adc.result==SHUTDOWN_FAILED && !g_rt02a_adc.stop_confirmed);
     reset(); stop_probe(COMPLETE); MCPWM0_EIF=MCPWM0_EIF_FAIL1_IF_BIT; finalize_probe(true);
     assert(g_rt02a_adc.result==HW_FAULT && g_rt02a_adc.final_eif==MCPWM0_EIF_FAIL1_IF_BIT);
+    reset(); stop_probe(COMPLETE); inject_fail_on_clear=true; finalize_probe(true);
+    assert(g_rt02a_adc.stop_status==PROTECTION_OK && g_rt02a_adc.stop_confirmed &&
+           g_rt02a_adc.final_protection_status==PROTECTION_FAULT &&
+           g_rt02a_adc.final_protection_state==FAULT_LATCHED &&
+           g_rt02a_adc.final_eif==MCPWM0_EIF_FAIL1_IF_BIT && g_rt02a_adc.result==HW_FAULT);
+    reset(); protection_state=FAULT_LATCHED; stop_probe(COMPLETE); finalize_probe(true);
+    assert(g_rt02a_adc.final_eif==0 && g_rt02a_adc.result==HW_FAULT);
     reset(); result=SETUP_FAILED; finalize_probe(false);
     assert(g_rt02a_adc.result==SHUTDOWN_FAILED && g_rt02a_adc.reason==SETUP_FAILED);
 
