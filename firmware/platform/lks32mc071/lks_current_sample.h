@@ -10,6 +10,7 @@ typedef struct {
     bool trigger_closed;
     bool pending;
     bool needs_idle_init;
+    bool streaming;
 } LksCurrentSampler;
 
 typedef struct {
@@ -41,6 +42,11 @@ bool lks_current_sample_stopped(LksCurrentSampler *sampler, uint8_t sector,
                                 const CurrentCalibration *calibration,
                                 CurrentSampleFrame *frame);
 bool lks_current_recover(LksCurrentSampler *sampler);
+/** Configure the sink channel while gated; no wait or trigger enable. */
+bool lks_current_stream_prepare(LksCurrentSampler *sampler, uint8_t sector,
+                                const CurrentCalibration *calibration);
+/** Enable the trigger after the caller has validated the first window. */
+void lks_current_stream_enable(LksCurrentSampler *sampler);
 /* On completion or error, mask TADC0 and snapshot timing before Finish. */
 bool lks_current_close_if_ready(LksCurrentSampler *sampler);
 

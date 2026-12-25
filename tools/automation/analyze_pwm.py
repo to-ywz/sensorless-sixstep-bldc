@@ -18,13 +18,26 @@ def windows(path):
         b=base64.b64decode(j["raw"],validate=True)
         if b.strip()==b"BUSY" and j["cmd"] in ("STATUS","SAMPLEWHY","RTWINDOW"):
             continue
-        if j["cmd"]=="STATUS":
+        if j["cmd"]=="STATUS" and j["window"]!="STOP-CHECK":
             if fields(b,b"MOE,sector")!=[1,1,0,255] or any(fields(b,b"EIF,RAW")[:3]) or fields(b,b"count,faults")[0]:
                 raise ValueError("not IDLE")
         groups[j["window"]][j["cmd"]].append((j["sent"],b))
+    stop=groups.pop("STOP-CHECK",None)
+    if stop is not None:
+        status=[b for _,b in stop["STATUS"]]
+        irq=[fields(b,b"poll,maxPWM")[:2] for _,b in stop["RTSTATS"]]
+        if (len(status)!=2 or len(irq)!=2 or irq[0]!=irq[1] or
+            stop["STOP"][0][1].strip()!=b"OK" or
+            fields(stop["STOPWHY"][0][1],b"detail,0,0")[0]!=1 or
+            any(fields(b,b"MOE,sector")!=[4,0,0,255] or
+                any(fields(b,b"EIF,RAW")[:3]) or
+                any(fields(b,b"count,faults")[:2]) for b in status) or
+            fields(status[0],b"count,faults")!=fields(status[1],b"count,faults")):
+            raise ValueError("STOP state or evidence changed after shutdown")
     meta=groups.pop("")
     version=meta["VERSION"][0][1].decode().split()[1]
-    if version not in ("V03-PWM10K-dma01","V03-PWM16K-dma01","V03-PWM16K-trace01"):
+    if version not in ("V03-PWM10K-dma01","V03-PWM16K-dma01","V03-PWM16K-trace01",
+                       "V03-PWM10K-rt02b-dma01","V03-PWM16K-rt02b-dma01"):
         raise ValueError(version)
     if len(meta["STATUS"])!=2 or len(meta["STATS"])!=2:
         raise ValueError("incomplete session")

@@ -1,0 +1,9 @@
+    current_trigger
+    lks_current_stream_enable
+    lks_current_stream_prepare
+        0x00002b9c:    f7fffb8c    ....    BL       current_trigger ; 0x22b8
+        0x00002bba:    f7fef995    ....    BL       ADC_CHN_GAIN_CFG ; 0xee8
+    motor_adc_irq
+    motor_pwm_irq
+        0x00003648:    f7fffa78    ..x.    BL       lks_current_stream_prepare ; 0x2b3c
+        0x0000366c:    f7fffa58    ..X.    BL       lks_current_stream_enable ; 0x2b20

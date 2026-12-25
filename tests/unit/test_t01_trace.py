@@ -30,7 +30,7 @@ class DecodeTest(unittest.TestCase):
     def test_pwm_matrix(self):
         import analyze_pwm as pwm
         self.assertEqual(pwm.delta(0xffffffff,2),3)
-        for period,image in [(4801,"PWM10K-dma01"),(3001,"PWM16K-dma01"),(3001,"PWM16K-trace01")]:
+        for period,image in [(4801,"PWM10K-dma01"),(3001,"PWM16K-dma01"),(3001,"PWM16K-trace01"),(3001,"PWM16K-rt02b-dma01")]:
             data=[]
             def add(cmd,b="",window=""):
                 data.append(json.dumps(dict(cmd=cmd,window=window,sent=len(data),
@@ -52,6 +52,13 @@ class DecodeTest(unittest.TestCase):
                     add("MODE JUSTFLOAT","",label)
                     add("MODE TEXT","OK TEXT\r\n",label)
                     add("ARMTRACE","NO TRACE",label)
+            if "rt02b" in image:
+                add("STOP","OK\r\n","STOP-CHECK")
+                add("STOPWHY",line(" detail,0,0",1,0,0,0),"STOP-CHECK")
+                stopped=line(" MOE,sector",4,0,0,255)+line(" EIF,RAW",0,0,0,2)+line(" count,faults",0,0,17,0)
+                for _ in range(2):
+                    add("STATUS",stopped,"STOP-CHECK")
+                    add("RTSTATS",line(" poll,maxPWM",17,17,0,10),"STOP-CHECK")
             with tempfile.TemporaryDirectory() as tmp:
                 path=Path(tmp)/"synthetic.jsonl"
                 path.write_text("\n".join(data))
@@ -60,6 +67,12 @@ class DecodeTest(unittest.TestCase):
                 self.assertTrue(all(r["estimated_gap"]==0 for r in rows))
                 with self.assertRaises(ValueError):
                     trace.carrier_period(path,3001 if period==4801 else 4801)
+                if "rt02b" in image:
+                    data.pop()
+                    add("RTSTATS",line(" poll,maxPWM",18,17,0,10),"STOP-CHECK")
+                    path.write_text("\n".join(data))
+                    with self.assertRaisesRegex(ValueError,"STOP state"):
+                        list(pwm.windows(path))
 
     def test_wrap(self):
         row = trace.decode(*pages(1))

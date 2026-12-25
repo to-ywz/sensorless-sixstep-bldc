@@ -248,12 +248,12 @@ static void command(void)
     case DIAG_VERSION:
 #ifndef BENCH_DEBUG_UART
 #ifdef MOTOR_TIMING_TRACE
-        reply("V0.3.0-dev " PWM_IMAGE "trace01 JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev " PWM_IMAGE "rt02b-trace01 JustFloat-V03/1\r\n");
 #else
 #ifdef RT01_TX_IRQ
-        reply("V0.3.0-dev " PWM_IMAGE "irq01 JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev " PWM_IMAGE "rt02b-irq01 JustFloat-V03/1\r\n");
 #else
-        reply("V0.3.0-dev " PWM_IMAGE "dma01 JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev " PWM_IMAGE "rt02b-dma01 JustFloat-V03/1\r\n");
 #endif
 #endif
 #else

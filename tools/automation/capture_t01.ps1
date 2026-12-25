@@ -3,7 +3,8 @@ param([Parameter(Mandatory=$true)][string]$Port,
       [Parameter(Mandatory=$true)][string]$Output,
       [ValidateRange(1,1000)][int]$Samples=40,
       [switch]$Contrast,
-      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01','PWM10K-dma01','PWM16K-dma01','PWM16K-trace01')][string]$Version='trace01')
+      [switch]$VerifyStop,
+      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01','PWM10K-dma01','PWM16K-dma01','PWM16K-trace01','PWM10K-rt02b-dma01','PWM16K-rt02b-dma01')][string]$Version='trace01')
 $ErrorActionPreference='Stop'
 $uart=[IO.Ports.SerialPort]::new($Port,115200)
 $uart.NewLine=([char]10).ToString()
@@ -13,7 +14,7 @@ $uart.WriteTimeout=500
 $stream=[IO.File]::Open($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output),'CreateNew','Write','Read')
 $log=[IO.StreamWriter]::new($stream,[Text.UTF8Encoding]::new($false))
 $log.AutoFlush=$true
-function Read-TraceReply([ValidateSet('MODE TEXT','VERSION','STATUS','ARMTRACE','ARMWINDOW','STATS','SAMPLEWHY','MODE JUSTFLOAT','GROUP BASIC','GROUP STARTUP','STREAM 0','STREAM 1','RATE 1','RATE 20','RTSTATS','RTWINDOW','STOPWHY')][string]$Command) {
+function Read-TraceReply([ValidateSet('MODE TEXT','VERSION','STATUS','ARMTRACE','ARMWINDOW','STATS','SAMPLEWHY','MODE JUSTFLOAT','GROUP BASIC','GROUP STARTUP','STREAM 0','STREAM 1','RATE 1','RATE 20','RTSTATS','RTWINDOW','STOPWHY','STOP')][string]$Command) {
     $time=[DateTime]::UtcNow.ToString('o')
     # Pace the single-byte receiver during long masked intervals.
     foreach($ch in $Command.ToCharArray()){
@@ -118,6 +119,7 @@ function Measure-TracePair([string]$Kind,[int]$Index){
     Confirm-TraceIdle
 }
 if($Contrast -and $Version -in 'trace01','dma01','r_dma01'){throw 'Contrast requires lock01, trace02 or r_trace01'}
+if($VerifyStop -and $Version -notlike 'PWM*-rt02b-dma01'){throw 'STOP check requires an RT-02B DMA candidate'}
 try {
     $uart.Open()
     if((Read-TraceReply 'MODE TEXT') -notmatch 'OK TEXT'){throw 'No text ACK'}
@@ -145,6 +147,19 @@ try {
         }
         Confirm-TraceIdle
         Read-TraceReply 'STATS'
+        if($VerifyStop){
+            $window='STOP-CHECK'
+            if((Read-TraceReply 'STOP').Trim() -ne 'OK'){throw 'STOP not acknowledged'}
+            $null=Read-TraceReply 'STOPWHY'
+            foreach($i in 1,2){
+                $status=Read-IdleRecord 'STATUS'
+                if($status -notmatch 'MOE,sector 00000004,00000000,00000000,000000FF'){
+                    throw 'STOP carrier or MOE readback'
+                }
+                $null=Read-TraceReply 'RTSTATS'
+                if($i -eq 1){Start-Sleep -Milliseconds 250}
+            }
+        }
         return
     }
     if($Contrast){

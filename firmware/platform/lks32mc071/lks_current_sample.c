@@ -1,4 +1,7 @@
 #include "lks_current_sample.h"
+#ifndef LKS_BENCH_BUILD
+#include "../../motor/commutation/sixstep_table.h"
+#endif
 #include "lks32mc07x_lib.h"
 #ifndef LKS_BENCH_BUILD
 #include "lks_clock.h"
@@ -59,6 +62,10 @@ static bool clear_adc_flags(void)
 void lks_current_cancel(LksCurrentSampler *sampler)
 {
     ADC0->TRIG = 0;
+#ifndef LKS_BENCH_BUILD
+    ADC0->IE = 0;
+#endif
+    sampler->streaming = false;
     sampler->pending = false;
     sampler->needs_idle_init = true;
 }
@@ -108,6 +115,7 @@ void lks_current_init(LksCurrentSampler *sampler, int16_t compare_tick)
     ADC_Init(ADC0, &config);
     sampler->pending = false;
     sampler->needs_idle_init = !clear_adc_flags();
+    sampler->streaming = false;
 
     MCPWM0_PRT = 0xDEADu;
     MCPWM0_TMR0 = (uint16_t)compare_tick;
@@ -166,6 +174,37 @@ bool lks_current_arm(LksCurrentSampler *sampler, uint32_t cycle, uint8_t sector,
     return arm_sample(sampler, cycle, sector, in_window, calibration, false);
 }
 
+#ifndef LKS_BENCH_BUILD
+bool lks_current_stream_prepare(LksCurrentSampler *sampler, uint8_t sector,
+                                const CurrentCalibration *calibration)
+{
+    static const uint8_t channels[CURRENT_PHASES] = {
+        ADC_CHANNEL_2, ADC_CHANNEL_1, ADC_CHANNEL_0
+    };
+    SixstepState phases;
+    if (sampler->streaming || sampler->pending || !sixstep_get(sector,&phases) ||
+        !adc_idle()) return false;
+    uint32_t stale=ADC0->IF & SAMPLE_ADC_FLAGS;
+    if (stale) {
+        ADC_ClearIRQFlag(ADC0,stale);
+        return false;
+    }
+    sampler->trigger=current_trigger(0u,sector,true,false,calibration);
+    ADC_CHN_GAIN_CFG(ADC0,CHN0,channels[phases.sink_phase],ADC_GAIN3V6);
+    sampler->needs_idle_init=false;
+    return true;
+}
+
+void lks_current_stream_enable(LksCurrentSampler *sampler)
+{
+    sampler->streaming=true;
+    NVIC_ClearPendingIRQ(ADC0_IRQn);
+    ADC0->IE=ADC_SF1_IE | ADC_HERR_IE | ADC_SERR_IE;
+    ADC0->TRIG=ADC_TRIG_MCPWM0_T0;
+}
+
+#endif
+
 bool lks_current_finish(LksCurrentSampler *sampler, uint32_t now_cycle,
                         bool before_next_compare, CurrentSampleFrame *frame)
 {
@@ -180,7 +219,7 @@ bool lks_current_finish(LksCurrentSampler *sampler, uint32_t now_cycle,
         uint8_t phase;
         bool idle;
 
-        if (!sampler->trigger_closed) {
+        if (!sampler->streaming && !sampler->trigger_closed) {
             close_trigger(sampler);
         }
         flags = ADC0->IF;

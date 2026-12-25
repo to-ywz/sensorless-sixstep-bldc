@@ -31,7 +31,7 @@ static uint32_t sample_count, timing_faults, frame_epoch;
 static bool frame_current;
 static LksCurrentSampler sampler;
 static CurrentCalibration calibration; /* version zero until measured */
-static uint32_t cycle, armed_at;
+static uint32_t cycle, armed_at, stream_epoch;
 /* PWM owns expiry, accepted arms and reason 4. Serialized finish counts timely raw frames.
  * Zero margin means no accepted arm yet. Never consumed by control. */
 static volatile uint32_t expired_windows, accepted_arms, late_arms, adc_received, min_margin;
@@ -76,7 +76,7 @@ static void publish_arm_fault(unsigned reason, LksCurrentPwmEvent event)
 static uint16_t applied_duty;
 static bool resume_after_update;
 static uint32_t stop_reason, stop_detail;
-static uint32_t idle_sample_cycle, stage_cycle;
+static uint32_t stage_cycle;
 
 static void record_sample_fault(uint32_t reason, int16_t tick)
 {
@@ -185,13 +185,12 @@ void motor_request_stop(void)
     resume_after_update=false;
     ready_after_update=false;
     if (adc_ready) {
-        ADC0->IE=0u;
+        lks_current_cancel(&sampler);
         NVIC_DisableIRQ(MCPWM0_IRQn);
         (void)lks_motor_pwm_boundary_irq(false);
     }
     ProtectionResult result=Protection_RequestStop();
     pending=false;
-    if (adc_ready) lks_current_cancel(&sampler);
     frame_current=false;
     ++frame_epoch;
     Cbc_Stop(&cbc);
@@ -419,6 +418,7 @@ static bool service_open_loop(uint32_t now, bool at_boundary)
 static void apply_boundary(void)
 {
     if (!pending) return;
+    if (sampler.streaming) lks_current_cancel(&sampler);
     MotorStageResult result=lks_motor_pwm_stage(requested_sector, requested_duty);
     if (result==MOTOR_STAGE_LATE) return;
     if (result!=MOTOR_STAGE_APPLIED) {
@@ -434,22 +434,23 @@ static void apply_boundary(void)
     stage_cycle=cycle;
 }
 
-/** Publish a completed or expired window and enforce the running sample gate. */
-static bool finish_sample(LksCurrentPwmEvent event, uint32_t now)
+/** Discard a broken sampling epoch on the existing protection/STOP path. */
+static void reject_sample(uint32_t reason, int16_t tick)
 {
-    bool timely=!event.boundary && !sampler.boundary_at_close && event.tick>=0 &&
-                sampler.trigger_closed_at-armed_at<MOTOR_PWM_COUNT_SPAN_TICKS &&
-                now-armed_at<MOTOR_PWM_COUNT_SPAN_TICKS;
-    lks_current_finish(&sampler,cycle,timely,&frame);
-    ++sample_count;
-    if (timely && frame.raw_mask) ++adc_received;
-    frame_current=timely && frame.valid_mask!=0u;
-    if (frame_current) sample_at=armed_at;
-    if (!timely || !frame.raw_mask) {
-        record_sample_fault(!timely ? 1u : 2u,event.tick);
+    record_sample_fault(reason,tick);
+    frame_current=false;
+    lks_current_cancel(&sampler);
+    if (active()) stop_with_reason(STOP_SAMPLING,reason);
+}
+
+static bool sample_protection_ok(void)
+{
+    if (board_stop_pressed()) {
+        stop_with_reason(STOP_INPUT,0u);
+        return false;
     }
-    if (active() && !pending && (board_stop_pressed() || !sample_usable())) {
-        stop_with_reason(board_stop_pressed() ? STOP_INPUT : STOP_SAMPLING,frame.valid_mask);
+    if (MCPWM0_EIF & MCPWM0_EIF_FAIL1_IF_BIT) {
+        stop_with_reason(STOP_PROTECTION,MCPWM0_EIF);
         return false;
     }
     return true;
@@ -469,16 +470,19 @@ static void service_pwm(void)
         }
         if (fixed_sector_expired(now) || alignment_expired(now)) return;
     }
+    if (!sample_protection_ok()) return;
     if (now-sample_at>=MOTOR_FRAME_MAX_AGE_TICKS) frame_current=false;
-    if (sampler.pending && !finish_sample(event,now)) return;
+    uint32_t gap=now-armed_at;
+    if (sampler.pending || (sampler.streaming && (gap<=MOTOR_PWM_HALF_PERIOD_TICKS ||
+        gap>=MOTOR_PWM_PERIOD_TICKS+MOTOR_PWM_HALF_PERIOD_TICKS))) {
+        reject_sample(1u,event.tick);
+        if (!realtime_enabled) return;
+    }
     ++cycle;
     if (cycle-frame.pwm_cycle>1u) frame_current=false;
     if (event.tick < -MOTOR_PWM_HALF_PERIOD_TICKS || event.tick>=MOTOR_STAGE_LATEST) {
         ++expired_windows;
-        return;
-    }
-    if (board_stop_pressed()) {
-        stop_with_reason(STOP_INPUT,0u);
+        if (sampler.streaming) reject_sample(1u,event.tick);
         return;
     }
     if (service_open_loop(now,true)) return;
@@ -486,50 +490,49 @@ static void service_pwm(void)
     bool staging=pending;
     apply_boundary();
     if (state==MOTOR_STOP || state==MOTOR_FAULT) return;
-    /* Sector programming can overrun this boundary's ADC trigger.
-     * The frame remains invalid until a later boundary samples the new map. */
-    if (staging && !pending) {
-        idle_sample_cycle=cycle-1u;
-        return;
-    }
-    if (state==MOTOR_IDLE) {
-        /* Keep T0 live for STOP while decimating disarmed telemetry. */
-        if (cycle-idle_sample_cycle<2u) return;
-        idle_sample_cycle=cycle;
-    }
-    if (sampler.needs_idle_init && !lks_current_recover(&sampler)) return;
-    armed_at=now;
+    /* A new channel may only start in a later, verified PWM window. */
+    if (staging) return;
+    bool starting=!sampler.streaming;
+    if (starting) {
 #ifdef MOTOR_TIMING_TRACE
-    attempt.before_time=SysTick->VAL;
-    attempt.before=(int16_t)MCPWM0_CNT0;
+        attempt.before_time=SysTick->VAL;
+        attempt.before=(int16_t)MCPWM0_CNT0;
 #endif
-    if (!lks_current_arm(&sampler,cycle,sector,true,&calibration)) {
+        /* Recovery is a single poll per boundary, with the trigger gated.
+         * The old conversion, if any, must have finished before configuration. */
+        if (!lks_current_stream_prepare(&sampler,sector,&calibration)) {
+            record_sample_fault(3u,event.tick);
+#ifdef MOTOR_TIMING_TRACE
+            attempt.after_time=SysTick->VAL;
+            publish_arm_fault(3u,lks_current_pwm_event());
+#endif
+            return;
+        }
+        stream_epoch=frame_epoch;
         event=lks_current_pwm_event();
+        if (event.tick<0 && !event.boundary) {
+            lks_current_stream_enable(&sampler);
+            event=lks_current_pwm_event();
+        }
 #ifdef MOTOR_TIMING_TRACE
         attempt.after_time=SysTick->VAL;
-        publish_arm_fault(3u,event);
 #endif
-        record_sample_fault(3u,event.tick);
-        return;
-    }
-    event=lks_current_pwm_event();
+        if (event.tick>=0 || event.boundary || !sampler.streaming ||
+            motor_clock()-now>=MOTOR_PWM_PERIOD_TICKS) {
+            ++late_arms;
 #ifdef MOTOR_TIMING_TRACE
-    attempt.after_time=SysTick->VAL;
+            publish_arm_fault(4u,event);
 #endif
-    if (event.tick>=0 || event.boundary || motor_clock()-armed_at>=MOTOR_PWM_PERIOD_TICKS) {
-        ++late_arms;
-        record_sample_fault(4u,event.tick);
-        lks_current_cancel(&sampler);
-#ifdef MOTOR_TIMING_TRACE
-        publish_arm_fault(4u,event);
-#endif
-        return;
+            reject_sample(4u,event.tick);
+            return;
+        }
+        uint32_t margin=(uint32_t)-event.tick;
+        if (!min_margin || margin<min_margin) min_margin=margin;
     }
-    NVIC_ClearPendingIRQ(ADC0_IRQn);
-    ADC0->IE=ADC_SF1_IE | ADC_HERR_IE | ADC_SERR_IE;
+    armed_at=now;
+    sampler.trigger.pwm_cycle=cycle;
+    sampler.pending=true;
     ++accepted_arms;
-    uint32_t margin=(uint32_t)-event.tick;
-    if (!min_margin || margin<min_margin) min_margin=margin;
     if (!can_resume) return;
     uint32_t key=LksProtection_EnterCritical();
     ProtectionSnapshot safety;
@@ -609,27 +612,52 @@ void motor_pwm_irq(void)
     }
 }
 
-/** @brief Consume one ADC completion. T0 rearms the interrupt for the next cycle. */
+/** @brief Publish only a fresh completion for the applied sampling epoch. */
+static void service_adc(void)
+{
+    if (!sample_protection_ok()) return;
+    LksCurrentPwmEvent event=lks_current_pwm_event();
+    if (!sampler.streaming || !sampler.pending || stream_epoch!=frame_epoch ||
+        sampler.trigger.pwm_cycle!=cycle || sampler.trigger.sector!=sector ||
+        (motor_applied_sector!=UINT8_MAX && sampler.trigger.sector!=motor_applied_sector) ||
+        event.boundary || event.tick<0) {
+        reject_sample(1u,event.tick);
+        return;
+    }
+    if (!lks_current_finish(&sampler,cycle,true,&frame)) {
+        reject_sample(2u,event.tick);
+        return;
+    }
+    ++sample_count;
+    event=lks_current_pwm_event();
+    if (event.boundary || event.tick<0 || motor_clock()-armed_at>=MOTOR_PWM_COUNT_SPAN_TICKS) {
+        reject_sample(1u,event.tick);
+        return;
+    }
+    if (!sample_protection_ok()) return;
+    if (!frame.raw_mask) {
+        reject_sample(2u,event.tick);
+        return;
+    }
+    ++adc_received;
+    frame_current=frame.valid_mask!=0u;
+    if (frame_current) sample_at=armed_at;
+    if (active() && !pending && !sample_usable()) stop_with_reason(STOP_SAMPLING,frame.valid_mask);
+}
+
 void motor_adc_irq(void)
 {
     uint32_t start=SysTick->VAL;
-    ADC0->IE=0u;
     if (realtime_enabled) {
 #ifdef MOTOR_TIMING_TRACE
         motor_trace_begin(TRACE_ADC);
 #endif
-        if (sampler.pending) {
-            LksCurrentPwmEvent event=lks_current_pwm_event();
-            /* PWM owns T0 and will expire the previous window if necessary. */
-            if (!event.boundary && lks_current_close_if_ready(&sampler)) {
-                (void)finish_sample(event,motor_clock());
-            }
-        }
+        service_adc();
         motor_monitor_irq(false,start);
 #ifdef MOTOR_TIMING_TRACE
         motor_trace_end(TRACE_ADC);
 #endif
-    }
+    } else ADC0->IE=0u;
 }
 
 /** @brief Check slow protection and startup supervision every nominal millisecond. */
@@ -712,7 +740,6 @@ static bool start_sampling(void)
     if (!lks_motor_pwm_boundary_irq(true)) return false;
     motor_monitor_reset();
     stage_cycle=cycle-1u;
-    idle_sample_cycle=cycle-2u;
     realtime_enabled=true;
     NVIC_EnableIRQ(MCPWM0_IRQn);
     NVIC_EnableIRQ(ADC0_IRQn);

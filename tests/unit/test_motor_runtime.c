@@ -2,6 +2,10 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include "protection_fake_platform.h"
+/* Hardware FAIL observed by Runtime is driven by the protection test fixture. */
+#define MCPWM0_EIF fake.current.eif
+#define MCPWM0_EIF_FAIL1_IF_BIT FAKE_FAIL1
 #include "../../firmware/application/motor_runtime.c"
 #include "protection_fake_platform.h"
 
@@ -86,22 +90,31 @@ void lks_current_ack_pwm_event(LksCurrentPwmEvent observed)
 }
 LksCurrentPwmEvent lks_current_pwm_event(void) { return event; }
 void lks_current_init(LksCurrentSampler *s,int16_t tick) { (void)s;(void)tick; }
-void lks_current_cancel(LksCurrentSampler *s) { s->pending=false; }
+void lks_current_cancel(LksCurrentSampler *s)
+{ s->pending=false; s->streaming=false; fake_adc.IE=0u; }
 bool lks_current_recover(LksCurrentSampler *s) { s->needs_idle_init=false; return true; }
-bool lks_current_arm(LksCurrentSampler *s,uint32_t n,uint8_t phase,bool window,const CurrentCalibration *cal)
+static unsigned stream_configurations;
+static bool stale_conversion;
+static unsigned finish_race;
+bool lks_current_stream_prepare(LksCurrentSampler *s,uint8_t phase,const CurrentCalibration *cal)
 {
-    assert(window && !s->pending);
+    assert(!s->streaming && !s->pending);
+    if (stale_conversion) return false;
 #ifdef MOTOR_TIMING_TRACE
     if (injected==TRACE_ARM_FAILED) return false;
     if (injected & TRACE_COMPARE) event.tick=43;
     if (injected & TRACE_BOUNDARY) event.boundary=true;
     if (injected & TRACE_PERIOD) clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_PERIOD_TICKS)&0xffffffu;
 #endif
-    (void)cal;
-    s->pending=true;
-    s->trigger.pwm_cycle=n;
+    ++stream_configurations;
     s->trigger.sector=phase;
+    s->trigger.calibration=*cal;
     return true;
+}
+void lks_current_stream_enable(LksCurrentSampler *s)
+{
+    s->streaming=true;
+    fake_adc.IE=ADC_SF1_IE;
 }
 bool lks_current_close_if_ready(LksCurrentSampler *s)
 {
@@ -118,6 +131,9 @@ bool lks_current_finish(LksCurrentSampler *s,uint32_t n,bool timely,CurrentSampl
     frame->raw_mask=timely ? 7u : 0u;
     frame->valid_mask=frame->raw_mask;
     if (invalid_sample) frame->valid_mask=0u;
+    if (finish_race==1u) event.boundary=true;
+    if (finish_race==2u) stop_high=false;
+    if (finish_race==3u) fake.current.eif=FAKE_FAIL1;
     return true;
 }
 static void pwm_boundary(void)
@@ -133,7 +149,7 @@ static void adc_complete(void)
     event=(LksCurrentPwmEvent){.tick=20};
     complete=true;
     motor_adc_irq();
-    assert(fake_adc.IE==0u);
+    assert(fake_adc.IE==(sampler.streaming ? ADC_SF1_IE : 0u));
 }
 
 static void interrupt_sample_copy(void)
@@ -275,7 +291,7 @@ static void check_open_loop_on_clock(void)
     const MotorParameters limits={1u,300u,200u,6u*OPEN_MIN_INTERVAL_TICKS+STATE_PERIOD_TICKS};
     const MotorParameters align_limits={1u,300u,200u,192000u};
     static const uint8_t expected[]={4u,5u,0u,1u,2u,3u};
-    uint32_t elapsed=0u, next_t0=period, next_adc=period+period/2u;
+    uint32_t elapsed=0u, next_t0=period-period/2u, next_adc=period;
     uint32_t next_poll=STATE_PERIOD_TICKS, observed=0u, queued=0u, energized=0u;
     uint32_t queued_at_elapsed=0u, applied_at_elapsed=0u;
     uint32_t reason,detail;
@@ -331,7 +347,7 @@ static void check_open_loop_on_clock(void)
                 event=(LksCurrentPwmEvent){.tick=20};
                 complete=true;
                 motor_adc_irq();
-                assert(!fake_adc.IE && frame_current && frame.sector==motor_applied_sector);
+                assert(fake_adc.IE && frame_current && frame.sector==motor_applied_sector);
             }
             next_adc+=period;
         }
@@ -507,7 +523,7 @@ static void check_trace(void)
     MotorTimingTrace t;
     diagnostic_init(snapshot,MOTOR_CLOCK_HZ);
     query_trace("VERSION\n");
-    assert(strstr(reply_bytes,MOTOR_PWM_PERIOD_TICKS==3001u ? "V03-PWM16K-trace01" : "V03-PWM10K-trace01"));
+    assert(strstr(reply_bytes,MOTOR_PWM_PERIOD_TICKS==3001u ? "V03-PWM16K-rt02b-trace01" : "V03-PWM10K-rt02b-trace01"));
     query_trace("RTWINDOW\n");
     assert(strstr(reply_bytes,"WIN received,late,min,period "));
     query_trace("ARMTRACE\n");
@@ -522,7 +538,7 @@ static void check_trace(void)
     for (unsigned i=0; i<sizeof cases/sizeof cases[0]; ++i) {
         uint32_t old_late=late_arms;
         injected=cases[i];
-        idle_sample_cycle=cycle-2u;
+        lks_current_cancel(&sampler);
         MCPWM0_CNT0=(uint16_t)(400-MOTOR_PWM_HALF_PERIOD_TICKS);
         pwm_boundary();
         assert(!sampler.pending && !fake.current.moe && motor_trace_read(&t));
@@ -549,6 +565,57 @@ static void check_trace(void)
     assert(!motor_trace_read(&t));
 }
 #endif
+
+static void check_continuous_races(void)
+{
+    assert(motor_request_clear());
+    assert(motor_request_sector(0u,100u));
+    stage_boundary();
+    adc_complete();
+    const unsigned configurations=stream_configurations;
+    const uint32_t initial=adc_received;
+    for (unsigned i=0;i<8u;++i) { pwm_boundary(); adc_complete(); }
+    assert(adc_received==initial+8u && stream_configurations==configurations);
+
+    pwm_boundary();
+    ++frame_epoch; /* Old completion from an invalidated epoch. */
+    uint32_t before=adc_received;
+    adc_complete();
+    assert(!frame_current && !sampler.streaming && adc_received==before);
+    assert(motor_request_sector(1u,100u));
+    stale_conversion=true;
+    stage_boundary();
+    assert(motor_applied_sector==1u && !sampler.streaming);
+    adc_complete(); /* Stale completion before new ADC configuration. */
+    assert(!frame_current && adc_received==before);
+    stale_conversion=false;
+    pwm_boundary();
+    adc_complete();
+    assert(frame_current && frame.sector==1u && adc_received==before+1u);
+
+    for (unsigned race=1;race<=3u;++race) {
+        pwm_boundary();
+        before=adc_received;
+        finish_race=race;
+        adc_complete();
+        finish_race=0u;
+        assert(adc_received==before && !frame_current && !sampler.streaming);
+        if (race==1u) {
+            event.boundary=false;
+            pwm_boundary();
+            adc_complete();
+        }
+        if (race==2u) {
+            assert(state==MOTOR_STOP && !fake.current.moe);
+            stop_high=true;
+            assert(motor_request_clear());
+            pwm_boundary();
+            adc_complete();
+        }
+        if (race==3u) assert(state==MOTOR_FAULT && !fake.current.moe);
+    }
+    puts("RT-02B steady configuration, stale sector and ADC completion races PASS");
+}
 
 int main(void)
 {
@@ -655,9 +722,6 @@ int main(void)
     assert(!motor_request_start() && fake.enable_calls==2u);
     invalid_sample=false;
     pwm_boundary();
-    assert(!sampler.pending && fake_adc.IE==0u);
-    clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_HALF_PERIOD_TICKS)&0xffffffu;
-    pwm_boundary();
     assert(sampler.pending && fake_adc.IE!=0u);
     adc_complete();
     assert(motor_request_start());
@@ -692,6 +756,8 @@ int main(void)
     for (unsigned i=0;i<80u;++i) diagnostic_poll(0);
     assert(!*request_bytes && state==MOTOR_STOP && !fake.current.moe);
 #endif
+    motor_request_stop();
+    check_continuous_races();
     Fake_AssertBalanced();
     puts("Formal motor IRQ, STOP race, fault, sample snapshot and overrun PASS");
     return 0;
