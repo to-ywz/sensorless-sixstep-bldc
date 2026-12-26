@@ -1,0 +1,87 @@
+PASS: blocked platform SOURCE guard (not hardware): hardware qualification=0, FAIL1_EN default=0, RUN/MOE/CLEAR blocked; P0-P4 not executed
+M3 current sampling: ADC decode, calibrated frames and six-sector MCPWM adapter Mock PASS
+PASS: delayed restart boundary neither advances nor re-arms first PWM period
+PASS: restart preparation longer than a carrier does not time out first poll
+PASS: hardware completion can arrive late within a known cycle; deadline rejects it
+PASS: deadline applies to trigger closure, not frame publication
+PASS: software-triggered static sample leaves PWM outputs off
+PASS: incomplete and completed conversions retain old sector across restart
+PASS: physical STOP during finish and software STOP before finish suppress publication
+M3 Bench: first PWM cycle, wrap, commutation, duplicate event and STOP Mock PASS
+PASS: SW-01-boot-history
+PASS: SW-02-current-blocked
+PASS: SW-02-invalid-raw
+PASS: SW-02-invalid-config
+PASS: SW-02-unreadable
+PASS: SW-02-blockers
+PASS: SW-03-run-stop
+PASS: SW-04-raw-fault
+PASS: SW-05-eif-fault
+PASS: SW-06-run-raw
+PASS: SW-06-run-eif
+PASS: SW-06-run-latched
+PASS: SW-07-async-fail
+PASS: SW-07-raw-during-enable
+PASS: SW-07-eif-with-moe-high
+PASS: SW-08-no-auto-restart
+PASS: SW-09-clear-invalid-raw
+PASS: SW-09-clear-active-raw
+PASS: SW-09-clear-moe-high
+PASS: SW-09-clear-not-latched
+PASS: SW-09-clear-unreadable
+PASS: SW-09-clear-running
+PASS: SW-10-clear-explicit-rerun
+PASS: SW-10-clear-blocked
+PASS: SW-10-clear-io-error
+PASS: SW-10-clear-eif-reassert
+PASS: SW-10-clear-raw-reassert
+PASS: SW-10-clear-moe-reassert
+PASS: SW-10-clear-raw-invalidated
+PASS: SW-10-clear-config-invalidated
+PASS: SW-10-clear-read-lost
+PASS: EX-reinit-keeps-latch
+PASS: EX-enable-partial-failure
+PASS: EX-enable-blocked
+PASS: EX-disable-failure-visible
+PASS: EX-fault-disable-failure
+PASS: EX-disarmed-unexpected-moe
+PASS: EX-first-fault-preserved
+PASS: EX-null-fault-info
+PASS: EX-primask-already-disabled-nested
+PASS: EX-enable-no-write
+PASS: EX-run-config-lost
+PASS: EX-run-read-lost
+PASS: EX-init-io-error
+PASS: EX-fault-before-blocked
+Protection Manager: 45 isolated scenarios PASS
+sixstep table, forward/reverse cycles, invalid inputs and duty limits: PASS
+bench debounce, STOP priority, config restart, 10 forward/reverse cycles, invalid input, tick wrap: PASS
+PASS: A5 defaults, all phases, finite packets, STOP priority, bootstrap config, late polling, invalid inputs, tick wrap
+PASS: real A0-A4 sources, LKS560 physical input/gate mapping, GPIO STOP, MOE defaults, invalid inputs and STOP-before-enable
+Fixed schedule: deadline, wrap, disable, skip and overdue PASS
+M4 common clock: six deadlines, handoffs and periodic timeout PASS
+M5 auto startup: ALIGN, initial dwell, acceleration, READY, STOP and budget PASS
+R1 first trigger, 1024 continuous samples and bounded stale recovery PASS
+RT-02B steady configuration, stale sector and ADC completion races PASS
+Formal motor IRQ, STOP race, fault, sample snapshot and overrun PASS
+M4 common clock: six deadlines, handoffs and periodic timeout PASS
+M5 auto startup: ALIGN, initial dwell, acceleration, READY, STOP and budget PASS
+R1 first trigger, 1024 continuous samples and bounded stale recovery PASS
+RT-02B steady configuration, stale sector and ADC completion races PASS
+Formal motor IRQ, STOP race, fault, sample snapshot and overrun PASS
+PASS: epoch rejects pre-enqueue STOP/restart and sector restart; queued history drains
+DEBUG-01 transport, protocol and diagnostic mode Mock PASS
+PASS: epoch rejects pre-enqueue STOP/restart and sector restart; queued history drains
+DMA ring, DMA/line completion, RX, timeout and overrun PASS
+DEBUG-01 transport, protocol and diagnostic mode Mock PASS
+PASS: epoch rejects pre-enqueue STOP/restart and sector restart; queued history drains
+DEBUG-01 transport, protocol and diagnostic mode Mock PASS
+PASS: delayed restart boundary neither advances nor re-arms first PWM period
+PASS: restart preparation longer than a carrier does not time out first poll
+PASS: hardware completion can arrive late within a known cycle; deadline rejects it
+PASS: deadline applies to trigger closure, not frame publication
+PASS: software-triggered static sample leaves PWM outputs off
+PASS: full UART TX drops telemetry and leaves stopped sample unchanged
+PASS: incomplete and completed conversions retain old sector across restart
+PASS: physical STOP during finish and software STOP before finish suppress publication
+M3 Bench: first PWM cycle, wrap, commutation, duplicate event and STOP Mock PASS

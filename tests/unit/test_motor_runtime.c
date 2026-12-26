@@ -99,6 +99,13 @@ static unsigned finish_race;
 bool lks_current_stream_prepare(LksCurrentSampler *s,uint8_t phase,const CurrentCalibration *cal)
 {
     assert(!s->streaming && !s->pending);
+    ++stream_configurations;
+    s->trigger.sector=phase;
+    s->trigger.calibration=*cal;
+    return true;
+}
+bool lks_current_stream_ready(void)
+{
     if (stale_conversion) return false;
 #ifdef MOTOR_TIMING_TRACE
     if (injected==TRACE_ARM_FAILED) return false;
@@ -106,10 +113,14 @@ bool lks_current_stream_prepare(LksCurrentSampler *s,uint8_t phase,const Current
     if (injected & TRACE_BOUNDARY) event.boundary=true;
     if (injected & TRACE_PERIOD) clock_regs.VAL=(clock_regs.VAL-MOTOR_PWM_PERIOD_TICKS)&0xffffffu;
 #endif
-    ++stream_configurations;
-    s->trigger.sector=phase;
-    s->trigger.calibration=*cal;
     return true;
+}
+void lks_current_stream_select(LksCurrentSampler *s,uint8_t sector_id,uint8_t sink)
+{
+    SixstepState phases;
+    assert(!s->streaming && !s->pending && sixstep_get(sector_id,&phases));
+    assert(sink==phases.sink_phase);
+    s->trigger.sector=sector_id;
 }
 void lks_current_stream_enable(LksCurrentSampler *s)
 {
@@ -523,7 +534,7 @@ static void check_trace(void)
     MotorTimingTrace t;
     diagnostic_init(snapshot,MOTOR_CLOCK_HZ);
     query_trace("VERSION\n");
-    assert(strstr(reply_bytes,MOTOR_PWM_PERIOD_TICKS==3001u ? "V03-PWM16K-rt02b-trace01" : "V03-PWM10K-rt02b-trace01"));
+    assert(strstr(reply_bytes,MOTOR_PWM_PERIOD_TICKS==3001u ? "V03-PWM16K-rt02br1-trace01" : "V03-PWM10K-rt02br1-trace01"));
     query_trace("RTWINDOW\n");
     assert(strstr(reply_bytes,"WIN received,late,min,period "));
     query_trace("ARMTRACE\n");
@@ -537,6 +548,7 @@ static void check_trace(void)
                             TRACE_PERIOD,TRACE_ARM_FAILED};
     for (unsigned i=0; i<sizeof cases/sizeof cases[0]; ++i) {
         uint32_t old_late=late_arms;
+        arm_retry_used=false; /* Independent first-arm fault injection. */
         injected=cases[i];
         lks_current_cancel(&sampler);
         MCPWM0_CNT0=(uint16_t)(400-MOTOR_PWM_HALF_PERIOD_TICKS);
@@ -614,6 +626,25 @@ static void check_continuous_races(void)
         }
         if (race==3u) assert(state==MOTOR_FAULT && !fake.current.moe);
     }
+    assert(motor_request_clear());
+    unsigned prepared=stream_configurations;
+    before=adc_received;
+    assert(prepared && !sampler.pending && !sampler.streaming);
+    for (unsigned i=0;i<1024u;++i) {
+        pwm_boundary();
+        assert(sampler.pending && sampler.streaming);
+        adc_complete();
+    }
+    assert(adc_received-before==1024u && stream_configurations==prepared);
+    lks_current_cancel(&sampler);
+    stale_conversion=true;
+    pwm_boundary();
+    assert(!sampler.streaming && state==MOTOR_IDLE);
+    pwm_boundary();
+    assert(state==MOTOR_STOP && !sampler.streaming && !fake.current.moe);
+    stale_conversion=false;
+    assert(stream_configurations==prepared);
+    puts("R1 first trigger, 1024 continuous samples and bounded stale recovery PASS");
     puts("RT-02B steady configuration, stale sector and ADC completion races PASS");
 }
 

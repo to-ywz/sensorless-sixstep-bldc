@@ -175,24 +175,44 @@ bool lks_current_arm(LksCurrentSampler *sampler, uint32_t cycle, uint8_t sector,
 }
 
 #ifndef LKS_BENCH_BUILD
+/** Check for an undrained conversion while the hardware trigger is gated. */
+bool lks_current_stream_ready(void)
+{
+    if (!adc_idle()) return false;
+    uint32_t stale=ADC0->IF & SAMPLE_ADC_FLAGS;
+    if (!stale) return true;
+    ADC_ClearIRQFlag(ADC0,stale);
+    return false;
+}
+
+static const uint8_t stream_channels[CURRENT_PHASES] = {
+    ADC_CHANNEL_2, ADC_CHANNEL_1, ADC_CHANNEL_0
+};
+
 bool lks_current_stream_prepare(LksCurrentSampler *sampler, uint8_t sector,
                                 const CurrentCalibration *calibration)
 {
-    static const uint8_t channels[CURRENT_PHASES] = {
-        ADC_CHANNEL_2, ADC_CHANNEL_1, ADC_CHANNEL_0
-    };
     SixstepState phases;
-    if (sampler->streaming || sampler->pending || !sixstep_get(sector,&phases) ||
-        !adc_idle()) return false;
-    uint32_t stale=ADC0->IF & SAMPLE_ADC_FLAGS;
-    if (stale) {
-        ADC_ClearIRQFlag(ADC0,stale);
-        return false;
-    }
+    if (!sixstep_get(sector,&phases) || sampler->pending || sampler->streaming ||
+        !lks_current_stream_ready()) return false;
     sampler->trigger=current_trigger(0u,sector,true,false,calibration);
-    ADC_CHN_GAIN_CFG(ADC0,CHN0,channels[phases.sink_phase],ADC_GAIN3V6);
+    ADC_CHN_GAIN_CFG(ADC0,CHN0,stream_channels[phases.sink_phase],ADC_GAIN3V6);
+    ++g_m3_adc_debug.stream_preparations;
+    ++g_m3_adc_debug.stream_channel_writes;
     sampler->needs_idle_init=false;
     return true;
+}
+
+void lks_current_stream_select(LksCurrentSampler *sampler, uint8_t sector, uint8_t sink)
+{
+    uint8_t mask=(uint8_t)(1u<<sink);
+    if (mask!=sampler->trigger.phase_mask) {
+        /* Slot zero uses the low nibble. Gain is fixed at carrier startup. */
+        ADC0->CHN0=(ADC0->CHN0 & ~ADCx_CHN0_PDS0_MASK) | stream_channels[sink];
+        ++g_m3_adc_debug.stream_channel_writes;
+        sampler->trigger.phase_mask=mask;
+    }
+    sampler->trigger.sector=sector;
 }
 
 void lks_current_stream_enable(LksCurrentSampler *sampler)

@@ -37,7 +37,9 @@ def windows(path):
     meta=groups.pop("")
     version=meta["VERSION"][0][1].decode().split()[1]
     if version not in ("V03-PWM10K-dma01","V03-PWM16K-dma01","V03-PWM16K-trace01",
-                       "V03-PWM10K-rt02b-dma01","V03-PWM16K-rt02b-dma01"):
+                       "V03-PWM10K-rt02b-dma01","V03-PWM16K-rt02b-dma01",
+                       "V03-PWM10K-rt02br1-dma01","V03-PWM16K-rt02br1-dma01",
+                       "V03-PWM16K-rt02br1-trace01"):
         raise ValueError(version)
     if len(meta["STATUS"])!=2 or len(meta["STATS"])!=2:
         raise ValueError("incomplete session")

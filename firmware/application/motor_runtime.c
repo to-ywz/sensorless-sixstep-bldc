@@ -50,7 +50,8 @@ bool motor_window_stats(MotorWindowStats *out)
     __DMB();
     return revision==motor_irq_revision();
 }
-static uint8_t sector, requested_sector;
+static uint8_t sector, requested_sector, requested_sink;
+static bool arm_retry_used;
 static uint16_t requested_duty;
 static bool pending, adc_ready;
 static uint32_t startup_at, sample_at, queued_at;
@@ -59,6 +60,15 @@ static bool realtime_enabled;
 #ifdef MOTOR_TIMING_TRACE
 /* PWM IRQ owns this scratch record. No bulk copy on successful cycles. */
 static MotorTimingTrace attempt;
+/* Watch after STOP. Successful-path segments, ticks including probe reads. */
+static volatile struct {
+    uint32_t pwm_to_stage, pwm_start_commit, adc_validate, adc_finish, adc_publish;
+} segment_max;
+static void trace_elapsed(volatile uint32_t *maximum, uint32_t start)
+{
+    uint32_t ticks=(start-SysTick->VAL)&0xffffffu;
+    if (ticks>*maximum) *maximum=ticks;
+}
 
 static void publish_arm_fault(unsigned reason, LksCurrentPwmEvent event)
 {
@@ -353,6 +363,7 @@ static bool request_sector(uint8_t next, uint16_t duty, bool automatic)
     }
     if (accepted) {
         requested_sector=next;
+        requested_sink=phases.sink_phase;
         requested_duty=duty;
         queued_at=motor_clock();
         pending=true;
@@ -459,6 +470,9 @@ static bool sample_protection_ok(void)
 /** @brief Commit the PWM boundary and prepare its synchronous sample. */
 static void service_pwm(void)
 {
+#ifdef MOTOR_TIMING_TRACE
+    uint32_t segment_start=SysTick->VAL;
+#endif
     LksCurrentPwmEvent event=lks_current_pwm_event();
     if (!event.boundary) return;
     uint32_t now=motor_clock();
@@ -489,6 +503,9 @@ static void service_pwm(void)
     bool can_resume=resume_after_update && !pending && sample_usable();
     bool staging=pending;
     apply_boundary();
+#ifdef MOTOR_TIMING_TRACE
+    trace_elapsed(&segment_max.pwm_to_stage,segment_start);
+#endif
     if (state==MOTOR_STOP || state==MOTOR_FAULT) return;
     /* A new channel may only start in a later, verified PWM window. */
     if (staging) return;
@@ -498,16 +515,19 @@ static void service_pwm(void)
         attempt.before_time=SysTick->VAL;
         attempt.before=(int16_t)MCPWM0_CNT0;
 #endif
-        /* Recovery is a single poll per boundary, with the trigger gated.
-         * The old conversion, if any, must have finished before configuration. */
-        if (!lks_current_stream_prepare(&sampler,sector,&calibration)) {
+        /* Start or resume only after a fresh idle/flag check with TADC gated. */
+        if (!lks_current_stream_ready()) {
             record_sample_fault(3u,event.tick);
 #ifdef MOTOR_TIMING_TRACE
             attempt.after_time=SysTick->VAL;
             publish_arm_fault(3u,lks_current_pwm_event());
 #endif
+            if (arm_retry_used) stop_with_reason(STOP_SAMPLING,3u);
+            arm_retry_used=true;
             return;
         }
+        if (sampler.trigger.sector!=sector)
+            lks_current_stream_select(&sampler,sector,requested_sink);
         stream_epoch=frame_epoch;
         event=lks_current_pwm_event();
         if (event.tick<0 && !event.boundary) {
@@ -524,8 +544,13 @@ static void service_pwm(void)
             publish_arm_fault(4u,event);
 #endif
             reject_sample(4u,event.tick);
+            if (arm_retry_used && realtime_enabled) stop_with_reason(STOP_SAMPLING,4u);
+            arm_retry_used=true;
             return;
         }
+#ifdef MOTOR_TIMING_TRACE
+        trace_elapsed(&segment_max.pwm_start_commit,attempt.before_time);
+#endif
         uint32_t margin=(uint32_t)-event.tick;
         if (!min_margin || margin<min_margin) min_margin=margin;
     }
@@ -615,6 +640,9 @@ void motor_pwm_irq(void)
 /** @brief Publish only a fresh completion for the applied sampling epoch. */
 static void service_adc(void)
 {
+#ifdef MOTOR_TIMING_TRACE
+    uint32_t segment_start=SysTick->VAL;
+#endif
     if (!sample_protection_ok()) return;
     LksCurrentPwmEvent event=lks_current_pwm_event();
     if (!sampler.streaming || !sampler.pending || stream_epoch!=frame_epoch ||
@@ -624,10 +652,18 @@ static void service_adc(void)
         reject_sample(1u,event.tick);
         return;
     }
+#ifdef MOTOR_TIMING_TRACE
+    trace_elapsed(&segment_max.adc_validate,segment_start);
+    segment_start=SysTick->VAL;
+#endif
     if (!lks_current_finish(&sampler,cycle,true,&frame)) {
         reject_sample(2u,event.tick);
         return;
     }
+#ifdef MOTOR_TIMING_TRACE
+    trace_elapsed(&segment_max.adc_finish,segment_start);
+    segment_start=SysTick->VAL;
+#endif
     ++sample_count;
     event=lks_current_pwm_event();
     if (event.boundary || event.tick<0 || motor_clock()-armed_at>=MOTOR_PWM_COUNT_SPAN_TICKS) {
@@ -640,9 +676,13 @@ static void service_adc(void)
         return;
     }
     ++adc_received;
+    arm_retry_used=false;
     frame_current=frame.valid_mask!=0u;
     if (frame_current) sample_at=armed_at;
     if (active() && !pending && !sample_usable()) stop_with_reason(STOP_SAMPLING,frame.valid_mask);
+#ifdef MOTOR_TIMING_TRACE
+    trace_elapsed(&segment_max.adc_publish,segment_start);
+#endif
 }
 
 void motor_adc_irq(void)
@@ -737,6 +777,8 @@ static bool start_sampling(void)
     NVIC_ClearPendingIRQ(MCPWM0_IRQn);
     NVIC_ClearPendingIRQ(ADC0_IRQn);
     ADC0->IE=0u;
+    if (!lks_current_stream_prepare(&sampler,sector,&calibration)) return false;
+    arm_retry_used=false;
     if (!lks_motor_pwm_boundary_irq(true)) return false;
     motor_monitor_reset();
     stage_cycle=cycle-1u;

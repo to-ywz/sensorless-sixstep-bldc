@@ -4,7 +4,8 @@ param([Parameter(Mandatory=$true)][string]$Port,
       [ValidateRange(1,1000)][int]$Samples=40,
       [switch]$Contrast,
       [switch]$VerifyStop,
-      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01','PWM10K-dma01','PWM16K-dma01','PWM16K-trace01','PWM10K-rt02b-dma01','PWM16K-rt02b-dma01')][string]$Version='trace01')
+      [switch]$FirstWindowOnly,
+      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01','PWM10K-dma01','PWM16K-dma01','PWM16K-trace01','PWM10K-rt02b-dma01','PWM16K-rt02b-dma01','PWM10K-rt02br1-dma01','PWM16K-rt02br1-dma01','PWM16K-rt02br1-trace01')][string]$Version='trace01')
 $ErrorActionPreference='Stop'
 $uart=[IO.Ports.SerialPort]::new($Port,115200)
 $uart.NewLine=([char]10).ToString()
@@ -95,7 +96,7 @@ function Measure-Contrast([string]$Kind,[int]$Round) {
     if($Version -like 'PWM*'){
         $null=Read-IdleRecord 'RTWINDOW'
         if((Read-TraceReply 'STOPWHY') -notmatch 'detail,0,0 00000000,00000000,'){throw 'Unexpected STOP'}
-        if($Version -eq 'PWM16K-trace01'){
+        if($Version -in 'PWM16K-trace01','PWM16K-rt02br1-trace01'){
             $page=Read-TraceReply 'ARMTRACE'
             if($page -match 'TR2 '){
                 if((Read-TraceReply 'ARMWINDOW') -notmatch 'TRA '){throw 'Incomplete trace'}
@@ -119,12 +120,31 @@ function Measure-TracePair([string]$Kind,[int]$Index){
     Confirm-TraceIdle
 }
 if($Contrast -and $Version -in 'trace01','dma01','r_dma01'){throw 'Contrast requires lock01, trace02 or r_trace01'}
-if($VerifyStop -and $Version -notlike 'PWM*-rt02b-dma01'){throw 'STOP check requires an RT-02B DMA candidate'}
+if($VerifyStop -and $Version -notmatch '^PWM(10|16)K-rt02b(r1)?-dma01$'){throw 'STOP check requires an RT-02B DMA candidate'}
 try {
     $uart.Open()
     if((Read-TraceReply 'MODE TEXT') -notmatch 'OK TEXT'){throw 'No text ACK'}
     $expected=if($Version -like 'PWM*'){"V03-$Version"}elseif($Version -like 'r_*'){'V03-RT01R-'+$Version.Substring(2)}elseif($Version -eq 'dma01'){'V03-RT01-dma01'}else{"V03-T01-$Version"}
     if((Read-TraceReply 'VERSION') -notmatch "$expected JustFloat-V03/1"){throw 'Unexpected image'}
+    if($FirstWindowOnly){
+        $window='FIRST-CHECK'
+        foreach($i in 1,2){
+            foreach($name in 'STATUS','RTWINDOW','SAMPLEWHY'){Read-IdleRecord $name}
+            Read-TraceReply 'RTSTATS'
+            Read-TraceReply 'STOPWHY'
+            if($i -eq 1){Start-Sleep -Seconds 1}
+        }
+        if($VerifyStop){
+            if((Read-TraceReply 'STOP').Trim() -ne 'OK'){throw 'STOP not acknowledged'}
+            foreach($i in 1,2){
+                Read-IdleRecord 'STATUS'
+                Read-TraceReply 'RTSTATS'
+                Read-TraceReply 'STOPWHY'
+                Start-Sleep -Milliseconds 250
+            }
+        }
+        return
+    }
     Confirm-TraceIdle
     $null=Read-TraceReply 'STATS'
     if($Contrast -and $Version -in 'trace02','r_trace01'){

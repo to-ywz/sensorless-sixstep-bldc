@@ -8,7 +8,7 @@ if($IrqTx -and !$NoTrace){throw 'IRQ fallback requires -NoTrace'}
 $variant=if($Pwm10k){'PWM10K'}else{'PWM16K'}
 $variant+=if($IrqTx){'IRQ'}elseif($NoTrace){'DMA'}else{'Trace'}
 $macro=if($IrqTx){'RT01_TX_IRQ'}elseif($NoTrace){''}else{'MOTOR_TIMING_TRACE'}
-$variant='RT02B'+$variant
+$variant='RT02BR1'+$variant
 if($Pwm10k){$macro=('MOTOR_PWM_10K,'+$macro).TrimEnd(',')}
 $out=Join-Path $root "Objects$variant"
 $log=Join-Path $out 'trace-build.log'

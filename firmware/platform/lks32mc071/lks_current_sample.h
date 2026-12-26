@@ -22,6 +22,7 @@ typedef struct {
 /* Last ADC finish attempt, retained for Watch after STOP. */
 typedef struct {
     uint32_t finish_count;
+    uint32_t stream_preparations, stream_channel_writes;
     uint32_t pwm_cycle;
     uint32_t adc_flags;
     uint8_t sector;
@@ -45,6 +46,10 @@ bool lks_current_recover(LksCurrentSampler *sampler);
 /** Configure the sink channel while gated; no wait or trigger enable. */
 bool lks_current_stream_prepare(LksCurrentSampler *sampler, uint8_t sector,
                                 const CurrentCalibration *calibration);
+/** Poll once with the trigger gated. Stale flags require fresh readback. */
+bool lks_current_stream_ready(void);
+/** Commit the applied sector after idle and flag checks, with the trigger gated. */
+void lks_current_stream_select(LksCurrentSampler *sampler, uint8_t sector, uint8_t sink);
 /** Enable the trigger after the caller has validated the first window. */
 void lks_current_stream_enable(LksCurrentSampler *sampler);
 /* On completion or error, mask TADC0 and snapshot timing before Finish. */
