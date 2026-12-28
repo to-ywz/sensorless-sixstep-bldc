@@ -28,6 +28,14 @@ static inline uint32_t motor_pwm_width(uint16_t duty)
 }
 MotorStageResult lks_motor_pwm_stage(uint8_t sector, uint16_t duty);
 bool lks_motor_pwm_start_carrier(void);
+/** Prepare the three analog BEMF inputs while disarmed. */
+bool lks_bemf_inputs(void);
+/** Candidate TIMER1 one-shot. Called only for opted-in sensorless startup. */
+void lks_step_timer(uint32_t ticks);
+void lks_step_cancel(void);
+/** Select the actual floating phase against BEMF0_MID. */
+bool lks_bemf_select(uint8_t phase, bool rising);
+void lks_bemf_mask(void);
 /** Configure and verify the protected T0 interrupt enable. */
 bool lks_motor_pwm_boundary_irq(bool enable);
 #endif

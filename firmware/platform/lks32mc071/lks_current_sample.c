@@ -215,6 +215,23 @@ void lks_current_stream_select(LksCurrentSampler *sampler, uint8_t sector, uint8
     sampler->trigger.sector=sector;
 }
 
+bool lks_current_stream_read(LksCurrentSampler *sampler, uint16_t *word)
+{
+    uint32_t flags=ADC0->IF;
+    bool idle=adc_idle();
+    bool ready=idle && (flags & SAMPLE_ADC_FLAGS)==ADC_SF1_IF;
+    if (ready) *word=(uint16_t)ADC0->DAT0;
+    ADC_ClearIRQFlag(ADC0,SAMPLE_ADC_FLAGS);
+    sampler->pending=false;
+    g_m3_adc_debug.pwm_cycle=sampler->trigger.pwm_cycle;
+    g_m3_adc_debug.sector=sampler->trigger.sector;
+    g_m3_adc_debug.adc_flags=flags;
+    g_m3_adc_debug.adc_idle=idle;
+    g_m3_adc_debug.attributed=true;
+    ++g_m3_adc_debug.finish_count;
+    return ready;
+}
+
 void lks_current_stream_enable(LksCurrentSampler *sampler)
 {
     sampler->streaming=true;

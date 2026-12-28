@@ -1,0 +1,7 @@
+{"utc":"2026-12-28T14:42:10.5032436Z","sent":436339.9277684,"window":"","port":"COM8","cmd":"MODE TEXT","raw":"T0sgVEVYVA0K"}
+{"utc":"2026-12-28T14:42:10.8344295Z","sent":436340.2037143,"window":"","port":"COM8","cmd":"VERSION","raw":"VjAuMy4wLWRldiBWMDMtUFdNMTZLLXJ0MDJicjItZG1hMDEgSnVzdEZsb2F0LVYwMy8xDQo="}
+{"utc":"2026-12-28T14:42:11.0415040Z","sent":436340.4048247,"window":"FIRST-CHECK","port":"COM8","cmd":"STATUS","raw":"QlVTWQ0K"}
+{"utc":"2026-12-28T14:42:11.2411008Z","sent":436340.6053182,"window":"FIRST-CHECK","port":"COM8","cmd":"STATUS","raw":"QlVTWQ0K"}
+{"utc":"2026-12-28T14:42:11.4373776Z","sent":436340.8032318,"window":"FIRST-CHECK","port":"COM8","cmd":"STATUS","raw":"QlVTWQ0K"}
+{"utc":"2026-12-28T14:42:11.6382092Z","sent":436341.0055254,"window":"FIRST-CHECK","port":"COM8","cmd":"STATUS","raw":"QlVTWQ0K"}
+{"utc":"2026-12-28T14:42:11.8395895Z","sent":436341.2068327,"window":"FIRST-CHECK","port":"COM8","cmd":"STATUS","raw":"QlVTWQ0K"}

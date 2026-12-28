@@ -30,6 +30,11 @@ static bool text, streaming, discard, receive_turn, previous_running;
 #ifndef BENCH_DEBUG_UART
 enum { GROUP_BASIC, GROUP_CURRENT, GROUP_STARTUP };
 static unsigned group;
+#ifndef LKS_BENCH_BUILD
+/* TEXT owns the same snapshot slot as binary telemetry, never concurrently. */
+static ProtectionStatus status_hw;
+static unsigned status_row;
+#endif
 #endif
 
 static void reply(const char *message)
@@ -71,6 +76,9 @@ void diagnostic_init(DiagnosticSource read_source, uint32_t ticks_per_second)
     log_level = 2;
 #ifndef BENCH_DEBUG_UART
     group=GROUP_BASIC;
+#ifndef LKS_BENCH_BUILD
+    status_row=0;
+#endif
 #endif
 }
 
@@ -248,12 +256,18 @@ static void command(void)
     case DIAG_VERSION:
 #ifndef BENCH_DEBUG_UART
 #ifdef MOTOR_TIMING_TRACE
-        reply("V0.3.0-dev " PWM_IMAGE "rt02br1-trace01 JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev " PWM_IMAGE "rt02br2-trace02 JustFloat-V03/1\r\n");
 #else
 #ifdef RT01_TX_IRQ
-        reply("V0.3.0-dev " PWM_IMAGE "rt02br1-irq01 JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev " PWM_IMAGE "rt02br2-irq01 JustFloat-V03/1\r\n");
 #else
-        reply("V0.3.0-dev " PWM_IMAGE "rt02br1-dma01 JustFloat-V03/1\r\n");
+#if LKS_OC_SOURCE == 3
+        reply("V0.3.0-dev " PWM_IMAGE "rt02br2-oc-r69 JustFloat-V03/1\r\n");
+#elif LKS_OC_SOURCE == 2
+        reply("V0.3.0-dev " PWM_IMAGE "rt02br2-oc-u JustFloat-V03/1\r\n");
+#else
+        reply("V0.3.0-dev " PWM_IMAGE "rt02br2-dma02 JustFloat-V03/1\r\n");
+#endif
 #endif
 #endif
 #else
@@ -261,20 +275,16 @@ static void command(void)
 #endif
         break;
     case DIAG_STATUS:
-        if (text) {
-            if (!source(&state)) { reply("BUSY\r\n"); break; }
+        if (!text) break;
 #ifndef LKS_BENCH_BUILD
-            ProtectionStatus hw;
-            Protection_ReadStatus(&hw);
-            reply_fields("MOTOR state,carrier,MOE,sector ",state.motor_state,
-                         hw.carrier,hw.moe,state.applied_sector);
-            reply_fields("FAULT latched,reason,EIF,RAW ",hw.latched,hw.reason,
-                         hw.eif,hw.raw);
+        if (!source(&snapshot)) { reply("BUSY\r\n"); break; }
+        Protection_ReadStatus(&status_hw);
+        status_row=1u;
+#else
+        if (!source(&state)) { reply("BUSY\r\n"); break; }
+        reply_fields("STATUS running,current,count,faults ",
+                     state.running,state.frame_current,state.sample_count,state.timing_faults);
 #endif
-            reply_fields("STATUS running,current,count,faults ",
-                                 state.running, state.frame_current,
-                                 state.sample_count, state.timing_faults);
-        }
         break;
     case DIAG_SAMPLE:
         if (text) {
@@ -360,6 +370,26 @@ static void receive_one(void)
     }
 }
 
+#ifndef LKS_BENCH_BUILD
+/** Encode one line per non-RX visit. Captured fields stay pinned across all rows. */
+static void send_status_row(void)
+{
+    if (status_row==1u) {
+        reply_fields("MOTOR state,carrier,MOE,sector ",snapshot.motor_state,
+                     status_hw.carrier,status_hw.moe,snapshot.applied_sector);
+        status_row=2u;
+    } else if (status_row==2u) {
+        reply_fields("FAULT latched,reason,EIF,RAW ",status_hw.latched,status_hw.reason,
+                     status_hw.eif,status_hw.raw);
+        status_row=3u;
+    } else {
+        reply_fields("STATUS running,current,count,faults ",snapshot.running,
+                     snapshot.frame_current,snapshot.sample_count,snapshot.timing_faults);
+        status_row=0u;
+    }
+}
+#endif
+
 void diagnostic_poll(uint32_t ticks)
 {
     DiagnosticSnapshot latest;
@@ -385,6 +415,12 @@ void diagnostic_poll(uint32_t ticks)
         receive_one();
         return;
     }
+#ifndef LKS_BENCH_BUILD
+    if (status_row) {
+        send_status_row();
+        return;
+    }
+#endif
     if (text) {
         if ((uint32_t)(ticks - last) >= interval) {
             last = ticks;

@@ -1,0 +1,20 @@
+motor_runtime.o(.text.motor_adc_irq) refers to motor_runtime.o(.text.sample_protection_ok) for sample_protection_ok
+motor_runtime.o(.text.motor_adc_irq) refers to lks_current_sample.o(.text.lks_current_pwm_event) for lks_current_pwm_event
+motor_runtime.o(.text.motor_adc_irq) refers to lks_current_sample.o(.text.lks_current_stream_read) for lks_current_stream_read
+motor_runtime.o(.text.motor_adc_irq) refers to lks_clock.o(.text.lks_clock_now) for lks_clock_now
+motor_runtime.o(.text.motor_adc_irq) refers to motor_runtime.o(.text.reject_sample) for reject_sample
+motor_runtime.o(.text.motor_adc_irq) refers to motor_monitor.o(.text.motor_monitor_irq) for motor_monitor_irq
+motor_runtime.o(.text.motor_adc_irq) refers to motor_runtime.o(.text.sample_usable) for sample_usable
+motor_runtime.o(.text.motor_adc_irq) refers to motor_runtime.o(.text.stop_with_reason) for stop_with_reason
+motor_runtime.o(.text.motor_adc_irq) refers to motor_runtime.o(.bss..L_MergedGlobals.1) for [Anonymous Symbol]
+motor_runtime.o(.text.motor_adc_irq) refers to motor_runtime.o(.bss..L_MergedGlobals.3) for [Anonymous Symbol]
+motor_runtime.o(.text.motor_adc_irq) refers to motor_runtime.o(.bss..L_MergedGlobals.2) for [Anonymous Symbol]
+motor_runtime.o(.text.motor_adc_irq) refers to motor_runtime.o(.data..L_MergedGlobals) for [Anonymous Symbol]
+motor_runtime.o(.text.snapshot) refers to motor_runtime.o(.text.runtime_revision) for runtime_revision
+motor_runtime.o(.text.snapshot) refers to lks_clock.o(.text.lks_clock_peek) for lks_clock_peek
+motor_runtime.o(.text.snapshot) refers to current_sample.o(.text.current_trigger) for current_trigger
+motor_runtime.o(.text.snapshot) refers to current_sample.o(.text.current_sample) for current_sample
+motor_runtime.o(.text.snapshot) refers to rt_memcpy.o(.emb_text) for __aeabi_memcpy8
+motor_runtime.o(.text.snapshot) refers to motor_runtime.o(.bss..L_MergedGlobals.1) for [Anonymous Symbol]
+motor_runtime.o(.text.snapshot) refers to motor_runtime.o(.bss..L_MergedGlobals.2) for [Anonymous Symbol]
+motor_runtime.o(.text.snapshot) refers to motor_runtime.o(.data..L_MergedGlobals) for [Anonymous Symbol]

@@ -105,7 +105,10 @@ void TIMER0_IRQHandler(void)
  *******************************************************************************/
 void TIMER1_IRQHandler(void)
 {
-
+#if !defined(LKS_BENCH_BUILD) && !defined(MOTOR_U_CMP_DIAG)
+    extern void motor_timer1_irq(void);
+    motor_timer1_irq();
+#endif
 }
 
 /*******************************************************************************
@@ -187,7 +190,10 @@ void QEP1_IRQHandler(void)
  *******************************************************************************/
 void CMP_IRQHandler(void)
 {
-   
+#if !defined(LKS_BENCH_BUILD) && !defined(MOTOR_U_CMP_DIAG)
+    extern void motor_cmp_irq(void);
+    motor_cmp_irq();
+#endif
 }
 
 

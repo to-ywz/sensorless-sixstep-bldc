@@ -60,6 +60,80 @@ MotorStageResult lks_motor_pwm_stage(uint8_t next, uint16_t duty)
     return MOTOR_STAGE_APPLIED;
 }
 
+bool lks_bemf_inputs(void)
+{
+    ProtectionSnapshot safe;
+    LksProtection_Read(&safe);
+    if (!safe.mcpwm_readable || safe.moe || safe.eif) return false;
+    GPIO_InitTypeDef gpio;
+    GPIO_StructInit(&gpio);
+    gpio.GPIO_Pin=GPIO_Pin_11 | GPIO_Pin_12 | GPIO_Pin_13;
+    gpio.GPIO_Mode=GPIO_Mode_ANA;
+    gpio.GPIO_PuPd=GPIO_PuPd_NOPULL;
+    GPIO_PinAFConfig(GPIO0,GPIO_PinSource_11,AF0_GPIO);
+    GPIO_PinAFConfig(GPIO0,GPIO_PinSource_12,AF0_GPIO);
+    GPIO_PinAFConfig(GPIO0,GPIO_PinSource_13,AF0_GPIO);
+    GPIO_Init(GPIO0,&gpio);
+    return true;
+}
+
+/* TIMER0 and CL0 remain exclusive to the independent cutoff. TIMER1
+ * wakes early for long intervals. Runtime always rechecks the absolute time. */
+void lks_step_timer(uint32_t ticks)
+{
+    SYS_ModuleClockCmd(SYS_Module_TIMER1,ENABLE);
+    UTIMER1->CFG=0u;
+    UTIMER1->IE=0u;
+    UTIMER1->CNT=0u;
+    uint32_t counts=ticks>1048576u ? 65536u : (ticks+15u)/16u;
+    UTIMER1->TH=counts>1u ? counts-1u : 1u;
+    UTIMER1->IF=TIMER1_IF_ZC_IF_BIT;
+    NVIC_ClearPendingIRQ(TIMER1_IRQn);
+    NVIC_SetPriority(TIMER1_IRQn,0u);
+    NVIC_EnableIRQ(TIMER1_IRQn);
+    UTIMER1->IE=TIMER1_IE_ZC_IE_BIT;
+    UTIMER1->CFG=TIMER1_CFG_CLK_DIV(TIMER_CLK_DIV16) | TIMER1_CFG_EN_BIT;
+}
+
+void lks_bemf_mask(void)
+{
+    CMP->IE &= ~CMP_IE_CMP0_IE_BIT;
+    CMP->IF=CMP_IF_CMP0_IF_BIT;
+}
+
+void lks_step_cancel(void)
+{
+    if (SYS_CLK_FEN & SYS_Module_TIMER1) {
+        UTIMER1->IE=0u;
+        UTIMER1->CFG=0u;
+        UTIMER1->IF=TIMER1_IF_ZC_IF_BIT;
+        NVIC_ClearPendingIRQ(TIMER1_IRQn);
+    }
+    if (SYS_CLK_FEN & SYS_Module_CMP) lks_bemf_mask();
+}
+
+bool lks_bemf_select(uint8_t phase, bool rising)
+{
+    static const uint8_t inputs[]={CMP0_SELP_IP3,CMP0_SELP_IP2,CMP0_SELP_IP1};
+    if (phase>=3u || !(SYS_CLK_FEN & SYS_Module_CMP)) return false;
+    lks_bemf_mask();
+    const uint32_t mask=SYS_AFE_REG3_CMP0_SELP_MASK | SYS_AFE_REG3_CMP0_SELN_MASK;
+    const uint32_t route=SYS_AFE_REG3_CMP0_SELP(inputs[phase]) | SYS_AFE_REG3_CMP0_SELN(3u);
+    SYS_WR_PROTECT=0x7A83u;
+    SYS_AFE_REG3=(SYS_AFE_REG3 & ~mask) | route;
+    SYS_AFE_REG5 |= SYS_AnalogModule_CMP0;
+    SYS_WR_PROTECT=0u;
+    if ((SYS_AFE_REG3 & mask)!=route || !(SYS_AFE_REG5 & SYS_AnalogModule_CMP0)) return false;
+    CMP->TCLK |= CMP_TCLK_CLK0_EN_BIT;
+    CMP->CFG=(CMP->CFG & ~CMP_CFG_CMP0_POL_BIT) | CMP_CFG_CMP0_IRQ_TRIG_BIT |
+        CMP_CFG_CMP0_IN_EN_BIT | (rising ? 0u : CMP_CFG_CMP0_POL_BIT);
+    CMP->IF=CMP_IF_CMP0_IF_BIT;
+    NVIC_SetPriority(CMP_IRQn,0u);
+    NVIC_EnableIRQ(CMP_IRQn);
+    CMP->IE |= CMP_IE_CMP0_IE_BIT;
+    return true;
+}
+
 bool lks_motor_pwm_start_carrier(void)
 {
     ProtectionSnapshot s;

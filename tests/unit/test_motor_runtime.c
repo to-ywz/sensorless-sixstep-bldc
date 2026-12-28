@@ -75,6 +75,17 @@ static void query_trace(const char *command)
 void diagnostic_init(DiagnosticSource source,uint32_t hz) { (void)source;(void)hz; }
 void diagnostic_poll(uint32_t ticks) { (void)ticks; }
 #endif
+bool lks_bemf_inputs(void) { return !fake.current.moe; }
+static uint32_t step_delay;
+void lks_step_timer(uint32_t ticks) { step_delay=ticks; }
+void lks_step_cancel(void) { step_delay=0; }
+void lks_bemf_mask(void) {}
+bool lks_bemf_select(uint8_t phase, bool rising)
+{
+    assert(rising==((motor_applied_sector & 1u)==0u));
+    SixstepState applied;
+    return sixstep_get(motor_applied_sector,&applied) && applied.floating_phase==phase;
+}
 bool lks_motor_pwm_start_carrier(void) { return true; }
 MotorStageResult lks_motor_pwm_stage(uint8_t next,uint16_t duty)
 {
@@ -100,8 +111,7 @@ bool lks_current_stream_prepare(LksCurrentSampler *s,uint8_t phase,const Current
 {
     assert(!s->streaming && !s->pending);
     ++stream_configurations;
-    s->trigger.sector=phase;
-    s->trigger.calibration=*cal;
+    s->trigger=current_trigger(0u,phase,true,false,cal);
     return true;
 }
 bool lks_current_stream_ready(void)
@@ -121,6 +131,7 @@ void lks_current_stream_select(LksCurrentSampler *s,uint8_t sector_id,uint8_t si
     assert(!s->streaming && !s->pending && sixstep_get(sector_id,&phases));
     assert(sink==phases.sink_phase);
     s->trigger.sector=sector_id;
+    s->trigger.phase_mask=1u<<sink;
 }
 void lks_current_stream_enable(LksCurrentSampler *s)
 {
@@ -132,16 +143,12 @@ bool lks_current_close_if_ready(LksCurrentSampler *s)
     if (complete) s->trigger_closed_at=motor_clock();
     return complete;
 }
-bool lks_current_finish(LksCurrentSampler *s,uint32_t n,bool timely,CurrentSampleFrame *frame)
+bool lks_current_stream_read(LksCurrentSampler *s,uint16_t *word)
 {
     assert(s->pending);
     s->pending=false;
     complete=false;
-    frame->pwm_cycle=n;
-    frame->sector=s->trigger.sector;
-    frame->raw_mask=timely ? 7u : 0u;
-    frame->valid_mask=frame->raw_mask;
-    if (invalid_sample) frame->valid_mask=0u;
+    *word=invalid_sample ? 0x7ff0u : 0u;
     if (finish_race==1u) event.boundary=true;
     if (finish_race==2u) stop_high=false;
     if (finish_race==3u) fake.current.eif=FAKE_FAIL1;
@@ -165,7 +172,7 @@ static void adc_complete(void)
 
 static void interrupt_sample_copy(void)
 {
-    frame.phase[0].microamps=INT64_C(0x123456789abcdef);
+    frame.word=0x1230u;
     motor_adc_irq();
 }
 
@@ -198,8 +205,9 @@ static void check_alignment(void)
     assert(!motor_request_align());
     align_ready();
     assert(!motor_request_align()); /* No calibration. */
+    motor_request_stop();
     calibration.version=1u;
-    frame.calibration_version=1u;
+    align_ready();
     fake.current.hardware_qualified=0u;
     assert(!motor_request_align());
     fake.current.hardware_qualified=1u;
@@ -523,6 +531,51 @@ static void check_auto_start(void)
     auto_cycle();
     stop_high=true;
     assert(state==MOTOR_STOP && !fake.current.moe && !pending);
+    const MotorBemfSettings settings={1000u,50000u,3u,true};
+    MotorParameters takeover_limits=limits;
+    takeover_limits.start_timeout_ticks=9600000u;
+    assert(motor_configure(&takeover_limits));
+    assert(motor_configure_bemf(&settings));
+    align_ready();
+    assert(motor_request_auto_start());
+    assert(step_delay && !motor_speed_duty(100u));
+    motor_commutation_timer(); /* Early timer wake must not advance the sector. */
+    assert(!pending && state==MOTOR_AUTO_ALIGN);
+    uint8_t edges=0;
+    bool changed=false;
+    for (unsigned i=0;i<takeover_limits.start_timeout_ticks/MOTOR_PWM_PERIOD_TICKS+2u && active();++i) {
+        if (tracking_bemf() && tracking.accepted && motor_clock()-open_due<0x80000000u)
+            motor_commutation_timer();
+        auto_cycle();
+        if (!tracking_bemf() || pending || resume_after_update) continue;
+        uint32_t now=motor_clock();
+        if (tracking.accepted || now-tracking.applied<open_interval/2u || edges>=4u) continue;
+        SixstepState expected;
+        assert(sixstep_get(motor_applied_sector,&expected));
+        assert(!motor_bemf_edge(expected.floating_phase,tracking.rising,tracking.applied));
+        assert(!motor_bemf_edge(expected.sink_phase,tracking.rising,now));
+        assert(!motor_bemf_edge(expected.floating_phase,!tracking.rising,now));
+        assert(motor_bemf_edge(expected.floating_phase,tracking.rising,now));
+        assert(!motor_bemf_edge(expected.floating_phase,tracking.rising,now));
+        ++edges;
+        if (edges==3u) {
+            assert(state==MOTOR_CLOSED_LOOP && motor_speed_rpm()>0u);
+            assert(motor_speed_duty(110u) && !motor_speed_duty(301u));
+        }
+        if (edges==4u) changed=applied_duty==110u;
+    }
+    printf("R2 edges=%u duty_update=%u stop=%u detail=%u\n",edges,changed,stop_reason,stop_detail);
+    assert(step_delay==0u);
+    assert(edges==4u && changed && state==MOTOR_STOP && stop_reason==STOP_BEMF_LOST);
+    assert(!fake.current.moe && !motor_bemf_edge(0u,true,motor_clock()));
+    assert(motor_configure_bemf(NULL));
+    MotorBemfSettings bad=settings;
+    bad.required_edges=1;
+    assert(!motor_configure_bemf(&bad));
+    bad=settings;
+    bad.blank_ticks=OPEN_MIN_INTERVAL_TICKS;
+    assert(!motor_configure_bemf(&bad));
+    puts("R2 ALIGN -> ramp -> transition -> timed closed loop -> missing edge STOP PASS");
     calibration.version=0u;
     assert(motor_configure(&short_limits));
     puts("M5 auto startup: ALIGN, initial dwell, acceleration, READY, STOP and budget PASS");
@@ -533,8 +586,29 @@ static void check_trace(void)
 {
     MotorTimingTrace t;
     diagnostic_init(snapshot,MOTOR_CLOCK_HZ);
+    request_bytes="STATUS\n";
+    reply_length=0;
+    uint32_t captured_count=sample_count;
+    unsigned rows=0;
+    for (unsigned i=0;i<24u;++i) {
+        size_t before=reply_length;
+        diagnostic_poll(0u);
+        if (before!=reply_length) {
+            assert(!*request_bytes);
+            assert(reply_length-before<80u);
+            ++rows;
+            if (rows==1u) ++sample_count;
+        }
+    }
+    char expected_status[96];
+    snprintf(expected_status,sizeof expected_status,",%08X,%08X\r\n",
+             (unsigned)captured_count,(unsigned)timing_faults);
+    assert(rows==3u && !strncmp(reply_bytes,"MOTOR ",6u));
+    assert(strstr(reply_bytes,"\r\nFAULT ") && strstr(reply_bytes,"\r\nSTATUS "));
+    assert(strstr(reply_bytes,expected_status));
+    sample_count=captured_count;
     query_trace("VERSION\n");
-    assert(strstr(reply_bytes,MOTOR_PWM_PERIOD_TICKS==3001u ? "V03-PWM16K-rt02br1-trace01" : "V03-PWM10K-rt02br1-trace01"));
+    assert(strstr(reply_bytes,MOTOR_PWM_PERIOD_TICKS==3001u ? "V03-PWM16K-rt02br2-trace02" : "V03-PWM10K-rt02br2-trace02"));
     query_trace("RTWINDOW\n");
     assert(strstr(reply_bytes,"WIN received,late,min,period "));
     query_trace("ARMTRACE\n");
@@ -589,6 +663,12 @@ static void check_continuous_races(void)
     for (unsigned i=0;i<8u;++i) { pwm_boundary(); adc_complete(); }
     assert(adc_received==initial+8u && stream_configurations==configurations);
 
+    pwm_boundary();
+    sampler.trigger.phase_mask=7u;
+    adc_complete();
+    assert(!frame_current && !sampler.streaming && adc_received==initial+8u);
+    motor_request_stop();
+    assert(motor_request_clear());
     pwm_boundary();
     ++frame_epoch; /* Old completion from an invalidated epoch. */
     uint32_t before=adc_received;
@@ -670,6 +750,8 @@ int main(void)
     irq_reject=true;
     assert(!start_sampling() && !realtime_enabled);
     irq_reject=false;
+    calibration.version=1u;
+    for (unsigned i=0;i<CURRENT_PHASES;++i) calibration.phase[i].microamps_per_code=1000;
     assert(start_sampling() && motor_configure(&limits));
     uint32_t lock_count=fake.enters;
     assert(snapshot(&observed));
@@ -681,8 +763,8 @@ int main(void)
     preempt_read=interrupt_sample_copy;
     assert(!snapshot(&observed));
     assert(snapshot(&observed));
-    assert(observed.frame.phase[0].microamps==INT64_C(0x123456789abcdef));
-    frame.phase[0].microamps=0;
+    assert(frame.word==0x1230u && !observed.frame_current);
+    frame.word=0;
 #ifdef MOTOR_TIMING_TRACE
     check_trace();
 #endif
@@ -707,6 +789,16 @@ int main(void)
     uint32_t saved_at=sample_at;
     sample_at=motor_clock()-MOTOR_FRAME_MAX_AGE_TICKS+1u;
     assert(sample_usable());
+    assert(observed.frame.raw_mask==2u && observed.frame.valid_mask==2u);
+    frame.word=200u<<4;
+    sample_at=motor_clock();
+    assert(sample_usable());
+    frame.word=201u<<4;
+    assert(!sample_usable());
+    frame.word=(uint16_t)(-201*16);
+    assert(!sample_usable());
+    frame.word=0;
+    sample_at=motor_clock()-MOTOR_FRAME_MAX_AGE_TICKS+1u;
     --sample_at;
     assert(!sample_usable() && snapshot(&observed) && !observed.frame_current);
     sample_at=saved_at;

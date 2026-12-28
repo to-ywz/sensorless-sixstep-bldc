@@ -223,8 +223,7 @@ ProtectionResult LksProtection_Init(ProtectionSnapshot *boot)
 #endif
     lks560_pwm_set_off_defaults(&cfg);
     MCPWM_Init(&cfg);
-    /* FAIL1_EN stays zero: clock/window/polarity not qualified.
-       CMP/DAC initialization intentionally blocked; do not guess voltage codes. */
+    /* Verify the disarmed configuration before the isolated FAIL1 route check. */
     LksProtection_Read(&current);
     if (!current.safe_config_matches) return PROTECTION_IO_ERROR;
 #ifndef LKS_BENCH_BUILD
@@ -270,17 +269,36 @@ ProtectionResult LksProtection_ClearFail(void)
 /* P0 only: observe the comparator without granting protection qualification. */
 uint32_t LksProtection_P0Init(void)
 {
-    GPIO_InitTypeDef gpio;
     const uint32_t mux_mask=SYS_AFE_REG3_CMP1_SELP_MASK |
                             SYS_AFE_REG3_CMP1_SELN_MASK;
-    const uint32_t mux_value=SYS_AFE_REG3_CMP1_SELP(CMP1_SELP_IP0) |
+    uint32_t input=CMP1_SELP_IP0;
+    if (LKS_OC_SOURCE==LKS_OC_EXTERNAL) {
+        GPIO_InitTypeDef gpio;
+        GPIO_StructInit(&gpio);
+        gpio.GPIO_Pin=GPIO_Pin_1;
+        gpio.GPIO_Mode=GPIO_Mode_ANA;
+        SYS_ModuleClockCmd(SYS_Module_GPIO, ENABLE);
+        GPIO_PinAFConfig(GPIO2, GPIO_PinSource_1, AF0_GPIO);
+        GPIO_Init(GPIO2, &gpio);
+    } else {
+        ProtectionSnapshot safe;
+        LksProtection_Read(&safe);
+        if (!safe.safe_config_matches || safe.moe || safe.eif) return 0u;
+        const uint32_t bus=LKS_OC_SOURCE==LKS_OC_R69_OPA3;
+        input=bus ? CMP1_SELP_OPA3_OUT : CMP1_SELP_OPA2_OUT;
+        const uint32_t enable=bus ? SYS_AnalogModule_OPA3 : SYS_AnalogModule_OPA2;
+        const uint32_t mask=bus ? SYS_AFE_REG0_RES_OPA3_MASK : SYS_AFE_REG0_RES_OPA2_MASK;
+        const uint32_t gain=bus ? SYS_AFE_REG0_RES_OPA3(LKS_OC_GAIN_CODE) :
+                                  SYS_AFE_REG0_RES_OPA2(LKS_OC_GAIN_CODE);
+        if ((SYS_AFE_REG5 & enable) && (SYS_AFE_REG0 & mask)!=gain) return 0u;
+        SYS_WR_PROTECT=0x7A83u;
+        SYS_AFE_REG0=(SYS_AFE_REG0 & ~mask) | gain;
+        SYS_AFE_REG5 |= enable;
+        SYS_WR_PROTECT=0u;
+        if (!(SYS_AFE_REG5 & enable) || (SYS_AFE_REG0 & mask)!=gain) return 0u;
+    }
+    const uint32_t mux_value=SYS_AFE_REG3_CMP1_SELP(input) |
                              SYS_AFE_REG3_CMP1_SELN(CMP_SELN_REF);
-    GPIO_StructInit(&gpio);
-    gpio.GPIO_Pin=GPIO_Pin_1;
-    gpio.GPIO_Mode=GPIO_Mode_ANA;
-    SYS_ModuleClockCmd(SYS_Module_GPIO, ENABLE);
-    GPIO_PinAFConfig(GPIO2, GPIO_PinSource_1, AF0_GPIO);
-    GPIO_Init(GPIO2, &gpio);
     SYS_ModuleClockCmd(SYS_Module_CMP, ENABLE);
     if (!(SYS_CLK_FEN & SYS_Module_CMP)) return 0u;
 

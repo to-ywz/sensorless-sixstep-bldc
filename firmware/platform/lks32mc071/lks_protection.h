@@ -48,7 +48,30 @@ ProtectionResult LksProtection_ClearFail(void);
 /* Save/restore PRIMASK; manager APIs may run in foreground or interrupt context. */
 uint32_t LksProtection_EnterCritical(void);
 void LksProtection_ExitCritical(uint32_t key);
-/* Diagnostic RAW is separate from the Manager qualification snapshot. */
+/** Board-selected positive input. Keep external OC as the normal image default. */
+#define LKS_OC_EXTERNAL 0
+#define LKS_OC_U_OPA2 2
+#define LKS_OC_R69_OPA3 3
+#ifndef LKS_OC_SOURCE
+#define LKS_OC_SOURCE LKS_OC_EXTERNAL
+#endif
+/* Alternate routes are for disarmed builds only. Never change a live ADC gain. */
+#if LKS_OC_SOURCE != LKS_OC_EXTERNAL
+#if defined(LKS_BENCH_BUILD) || defined(M2_P1_DYNAMIC) || defined(M4_EXTERNAL_OC_BASELINE)
+#error Existing isolation targets require external OC
+#endif
+#if LKS_OC_SOURCE != LKS_OC_R69_OPA3 && LKS_OC_SOURCE != LKS_OC_U_OPA2
+#error Unsupported CMP1 source
+#endif
+#if !defined(LKS_OC_GAIN_CODE) || LKS_OC_GAIN_CODE < 0 || LKS_OC_GAIN_CODE > 3
+#error Explicit bench gain code required
+#endif
+#endif
+
+#ifndef LKS_OC_GAIN_CODE
+#define LKS_OC_GAIN_CODE 0 /* Unused on external OC. */
+#endif
+/** Diagnostic RAW is separate from the Manager qualification snapshot. */
 uint32_t LksProtection_P0Init(void);
 uint32_t LksProtection_P0ReadRaw(void);
 uint32_t LksProtection_P1ProbeArm(void);

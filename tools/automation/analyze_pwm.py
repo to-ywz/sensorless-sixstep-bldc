@@ -39,7 +39,9 @@ def windows(path):
     if version not in ("V03-PWM10K-dma01","V03-PWM16K-dma01","V03-PWM16K-trace01",
                        "V03-PWM10K-rt02b-dma01","V03-PWM16K-rt02b-dma01",
                        "V03-PWM10K-rt02br1-dma01","V03-PWM16K-rt02br1-dma01",
-                       "V03-PWM16K-rt02br1-trace01"):
+                       "V03-PWM16K-rt02br1-trace01",
+                       "V03-PWM10K-rt02br2-dma01","V03-PWM16K-rt02br2-dma01","V03-PWM16K-rt02br2-trace01",
+                       "V03-PWM10K-rt02br2-dma02","V03-PWM16K-rt02br2-dma02","V03-PWM16K-rt02br2-trace02"):
         raise ValueError(version)
     if len(meta["STATUS"])!=2 or len(meta["STATS"])!=2:
         raise ValueError("incomplete session")
@@ -70,7 +72,7 @@ def windows(path):
         gaps=[(j-i)%2**24 for i,j in zip(seq,seq[1:])]
         if any(not 0<step<2**23 for step in gaps): raise ValueError("sequence")
         tr={}
-        if version.endswith("trace01"):
+        if version.endswith(("trace01","trace02")):
             page=g["ARMTRACE"][0][1].decode()
             if page.strip()!="NO TRACE": tr=decode(page,g["ARMWINDOW"][0][1].decode())
         yield dict(image=version,window=name,period=period,ticks=ticks,seconds=t1-t0,

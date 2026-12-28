@@ -50,6 +50,8 @@ bool lks_current_stream_prepare(LksCurrentSampler *sampler, uint8_t sector,
 bool lks_current_stream_ready(void);
 /** Commit the applied sector after idle and flag checks, with the trigger gated. */
 void lks_current_stream_select(LksCurrentSampler *sampler, uint8_t sector, uint8_t sink);
+/** Consume one completed streaming slot, preserving the original flag checks. */
+bool lks_current_stream_read(LksCurrentSampler *sampler, uint16_t *word);
 /** Enable the trigger after the caller has validated the first window. */
 void lks_current_stream_enable(LksCurrentSampler *sampler);
 /* On completion or error, mask TADC0 and snapshot timing before Finish. */

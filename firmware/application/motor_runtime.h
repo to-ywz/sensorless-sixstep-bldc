@@ -17,7 +17,8 @@ bool motor_window_stats(MotorWindowStats *out);
 typedef enum {
     MOTOR_INIT, MOTOR_IDLE, MOTOR_STARTUP, MOTOR_RUN, MOTOR_STOP, MOTOR_FAULT,
     MOTOR_FIXED_SECTOR, MOTOR_ALIGN, MOTOR_OPEN_LOOP,
-    MOTOR_AUTO_ALIGN, MOTOR_AUTO_OPEN, MOTOR_RAMP_UP, MOTOR_OPEN_LOOP_READY
+    MOTOR_AUTO_ALIGN, MOTOR_AUTO_OPEN, MOTOR_RAMP_UP, MOTOR_OPEN_LOOP_READY,
+    MOTOR_BEMF_TRANSITION, MOTOR_CLOSED_LOOP
 } MotorState;
 typedef struct {
     uint8_t pole_pairs;
@@ -25,6 +26,21 @@ typedef struct {
     uint32_t max_current_ma;
     uint32_t start_timeout_ticks;
 } MotorParameters;
+/** Optional forward-only takeover. All times use motor_clock ticks. */
+typedef struct {
+    uint32_t blank_ticks, tolerance_ticks;
+    uint8_t required_edges;
+    bool sector_zero_rising;
+} MotorBemfSettings;
+/** Configure while disarmed. NULL disables takeover. */
+bool motor_configure_bemf(const MotorBemfSettings *settings);
+/** Serialized comparator and timer events, using the same clock as PWM. */
+bool motor_bemf_edge(uint8_t phase, bool rising, uint32_t captured);
+void motor_commutation_timer(void);
+/** Update the next applied duty from an independent speed loop. */
+bool motor_speed_duty(uint16_t duty);
+/** Return measured mechanical rpm, zero until closed loop. */
+uint32_t motor_speed_rpm(void);
 extern volatile uint8_t motor_applied_sector;
 const MotorParameters *motor_parameters(void);
 bool motor_startup_result(bool success);

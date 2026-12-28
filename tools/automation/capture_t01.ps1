@@ -5,7 +5,7 @@ param([Parameter(Mandatory=$true)][string]$Port,
       [switch]$Contrast,
       [switch]$VerifyStop,
       [switch]$FirstWindowOnly,
-      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01','PWM10K-dma01','PWM16K-dma01','PWM16K-trace01','PWM10K-rt02b-dma01','PWM16K-rt02b-dma01','PWM10K-rt02br1-dma01','PWM16K-rt02br1-dma01','PWM16K-rt02br1-trace01')][string]$Version='trace01')
+      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01','PWM10K-dma01','PWM16K-dma01','PWM16K-trace01','PWM10K-rt02b-dma01','PWM16K-rt02b-dma01','PWM10K-rt02br1-dma01','PWM16K-rt02br1-dma01','PWM16K-rt02br1-trace01','PWM10K-rt02br2-dma01','PWM16K-rt02br2-dma01','PWM16K-rt02br2-trace01','PWM16K-rt02br2-dma02','PWM10K-rt02br2-dma02','PWM16K-rt02br2-trace02')][string]$Version='trace01')
 $ErrorActionPreference='Stop'
 $uart=[IO.Ports.SerialPort]::new($Port,115200)
 $uart.NewLine=([char]10).ToString()
@@ -37,7 +37,9 @@ function Read-TraceReply([ValidateSet('MODE TEXT','VERSION','STATUS','ARMTRACE',
     return [Text.Encoding]::ASCII.GetString($buf)
 }
 function Read-IdleRecord([ValidateSet('STATUS','SAMPLEWHY','RTWINDOW')][string]$Name) {
-    for($attempt=0;$attempt -lt 5;$attempt++){
+    $limit=if($Version -like '*rt02br2*'){24}else{5}
+    for($attempt=0;$attempt -lt $limit;$attempt++){
+        if($attempt -and $limit -gt 5){[Threading.Thread]::Sleep(7*$attempt%31)}
         $response=Read-TraceReply $Name
         if($response.Trim() -ne 'BUSY'){return $response}
     }
@@ -96,7 +98,7 @@ function Measure-Contrast([string]$Kind,[int]$Round) {
     if($Version -like 'PWM*'){
         $null=Read-IdleRecord 'RTWINDOW'
         if((Read-TraceReply 'STOPWHY') -notmatch 'detail,0,0 00000000,00000000,'){throw 'Unexpected STOP'}
-        if($Version -in 'PWM16K-trace01','PWM16K-rt02br1-trace01'){
+        if($Version -in 'PWM16K-trace01','PWM16K-rt02br1-trace01','PWM16K-rt02br2-trace01','PWM16K-rt02br2-trace02'){
             $page=Read-TraceReply 'ARMTRACE'
             if($page -match 'TR2 '){
                 if((Read-TraceReply 'ARMWINDOW') -notmatch 'TRA '){throw 'Incomplete trace'}
@@ -120,7 +122,7 @@ function Measure-TracePair([string]$Kind,[int]$Index){
     Confirm-TraceIdle
 }
 if($Contrast -and $Version -in 'trace01','dma01','r_dma01'){throw 'Contrast requires lock01, trace02 or r_trace01'}
-if($VerifyStop -and $Version -notmatch '^PWM(10|16)K-rt02b(r1)?-dma01$'){throw 'STOP check requires an RT-02B DMA candidate'}
+if($VerifyStop -and $Version -notmatch '^PWM(10|16)K-rt02b((r[12])?-dma01|r2-dma02)$'){throw 'STOP check requires an RT-02B DMA candidate'}
 try {
     $uart.Open()
     if((Read-TraceReply 'MODE TEXT') -notmatch 'OK TEXT'){throw 'No text ACK'}
@@ -129,9 +131,10 @@ try {
     if($FirstWindowOnly){
         $window='FIRST-CHECK'
         foreach($i in 1,2){
-            foreach($name in 'STATUS','RTWINDOW','SAMPLEWHY'){Read-IdleRecord $name}
+            foreach($name in 'RTWINDOW','SAMPLEWHY'){Read-IdleRecord $name}
             Read-TraceReply 'RTSTATS'
             Read-TraceReply 'STOPWHY'
+            Read-IdleRecord 'STATUS'
             if($i -eq 1){Start-Sleep -Seconds 1}
         }
         if($VerifyStop){

@@ -1,5 +1,7 @@
 # Rebuild only. No debug, download, reset or target connection.
-param([Parameter(Mandatory=$true)][string]$UV4, [switch]$NoTrace, [switch]$IrqTx, [switch]$Pwm10k)
+param([Parameter(Mandatory=$true)][string]$UV4, [switch]$NoTrace, [switch]$IrqTx, [switch]$Pwm10k,
+      [ValidateSet('External','R69','U')][string]$OcSource='External',
+      [ValidateRange(-1,3)][int]$GainCode=-1)
 $ErrorActionPreference='Stop'
 $root=Resolve-Path "$PSScriptRoot\..\..\firmware\projects\keil\lks32mc071"
 $source=Join-Path $root 'LK_StdPeriph.uvprojx'
@@ -8,8 +10,14 @@ if($IrqTx -and !$NoTrace){throw 'IRQ fallback requires -NoTrace'}
 $variant=if($Pwm10k){'PWM10K'}else{'PWM16K'}
 $variant+=if($IrqTx){'IRQ'}elseif($NoTrace){'DMA'}else{'Trace'}
 $macro=if($IrqTx){'RT01_TX_IRQ'}elseif($NoTrace){''}else{'MOTOR_TIMING_TRACE'}
-$variant='RT02BR1'+$variant
+$variant='RT02BR2Status'+$variant
 if($Pwm10k){$macro=('MOTOR_PWM_10K,'+$macro).TrimEnd(',')}
+if($OcSource -ne 'External'){
+    if(!$NoTrace -or $IrqTx -or $Pwm10k -or $GainCode -lt 0){throw 'Explicit gain and isolated 16K DMA required'}
+    $inputCode=if($OcSource -eq 'R69'){3}else{2}
+    $macro="LKS_OC_SOURCE=$inputCode,LKS_OC_GAIN_CODE=$GainCode"
+    $variant+="Oc${OcSource}G$GainCode"
+}
 $out=Join-Path $root "Objects$variant"
 $log=Join-Path $out 'trace-build.log'
 $xml=[xml](Get-Content -LiteralPath $source -Raw -Encoding utf8)

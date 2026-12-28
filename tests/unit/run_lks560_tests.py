@@ -52,7 +52,7 @@ cases.append(('schedule', [], ['tests/unit/test_fixed_schedule.c']))
 cases.append(('motor-release', ['tests/unit/lks560_fakes', board, platform, model],
               ['tests/unit/test_motor_runtime.c','tests/unit/protection_fake_platform.c',
                protection+'/protection_manager.c',model+'/sixstep_table.c',platform+'/lks_clock.c',
-               'firmware/application/motor_monitor.c',
+               'firmware/application/motor_monitor.c','firmware/motor/current/current_sample.c',
                'firmware/application/diagnostic/protocol_justfloat.c']))
 diagnostic = 'firmware/application/diagnostic'
 cases.append(('motor-trace', cases[-1][1], cases[-1][2]+
