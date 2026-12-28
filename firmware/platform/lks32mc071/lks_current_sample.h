@@ -46,10 +46,10 @@ bool lks_current_recover(LksCurrentSampler *sampler);
 /** Configure the sink channel while gated; no wait or trigger enable. */
 bool lks_current_stream_prepare(LksCurrentSampler *sampler, uint8_t sector,
                                 const CurrentCalibration *calibration);
-/** Poll once with the trigger gated. Stale flags require fresh readback. */
+/** Poll once with trigger gated or in a verified pre-trigger T0 window. Stale flags require fresh readback. */
 bool lks_current_stream_ready(void);
-/** Commit the applied sector after idle and flag checks, with the trigger gated. */
-void lks_current_stream_select(LksCurrentSampler *sampler, uint8_t sector, uint8_t sink);
+/** Commit the applied sector after idle and flag checks, gated or before the center trigger. */
+bool lks_current_stream_select(LksCurrentSampler *sampler, uint8_t sector, uint8_t sink);
 /** Consume one completed streaming slot, preserving the original flag checks. */
 bool lks_current_stream_read(LksCurrentSampler *sampler, uint16_t *word);
 /** Enable the trigger after the caller has validated the first window. */

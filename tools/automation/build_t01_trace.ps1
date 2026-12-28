@@ -1,5 +1,5 @@
 # Rebuild only. No debug, download, reset or target connection.
-param([Parameter(Mandatory=$true)][string]$UV4, [switch]$NoTrace, [switch]$IrqTx, [switch]$Pwm10k,
+param([Parameter(Mandatory=$true)][string]$UV4, [switch]$NoTrace, [switch]$IrqTx, [switch]$Pwm10k, [switch]$Comm01,
       [ValidateSet('External','R69','U')][string]$OcSource='External',
       [ValidateRange(-1,3)][int]$GainCode=-1)
 $ErrorActionPreference='Stop'
@@ -10,7 +10,11 @@ if($IrqTx -and !$NoTrace){throw 'IRQ fallback requires -NoTrace'}
 $variant=if($Pwm10k){'PWM10K'}else{'PWM16K'}
 $variant+=if($IrqTx){'IRQ'}elseif($NoTrace){'DMA'}else{'Trace'}
 $macro=if($IrqTx){'RT01_TX_IRQ'}elseif($NoTrace){''}else{'MOTOR_TIMING_TRACE'}
-$variant='RT02BR2Status'+$variant
+if($Comm01){
+    if(!$NoTrace -or $IrqTx -or $OcSource -ne 'External'){throw 'COMM01 requires isolated DMA and external OC'}
+    $variant='COMM01Isolated'+$variant
+    $macro='COMM01_ISOLATED'
+}else{$variant='RT02BR2Status'+$variant}
 if($Pwm10k){$macro=('MOTOR_PWM_10K,'+$macro).TrimEnd(',')}
 if($OcSource -ne 'External'){
     if(!$NoTrace -or $IrqTx -or $Pwm10k -or $GainCode -lt 0){throw 'Explicit gain and isolated 16K DMA required'}

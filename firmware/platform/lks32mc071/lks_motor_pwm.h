@@ -28,6 +28,12 @@ static inline uint32_t motor_pwm_width(uint16_t duty)
 }
 MotorStageResult lks_motor_pwm_stage(uint8_t sector, uint16_t duty);
 bool lks_motor_pwm_start_carrier(void);
+#if defined(COMM01_ISOLATED) || defined(TEST_MOTOR_IRQ)
+/** Force all pairs off. Only for the isolated two-boundary sequence. */
+bool lks_motor_pwm_break(void);
+/** Commit and verify the register map with MOE held low. */
+bool lks_motor_pwm_make(uint8_t sector, uint16_t duty);
+#endif
 /** Prepare the three analog BEMF inputs while disarmed. */
 bool lks_bemf_inputs(void);
 /** Candidate TIMER1 one-shot. Called only for opted-in sensorless startup. */

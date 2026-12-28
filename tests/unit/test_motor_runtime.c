@@ -12,7 +12,26 @@
 static FakeSysTick clock_regs;
 static bool stop_high=true, complete;
 static LksCurrentPwmEvent event;
-static unsigned stages;
+static unsigned stages, breaks, makes, changes;
+static bool fail_on_make, stop_on_break;
+bool lks_motor_pwm_break(void)
+{
+    assert(continuous && fake.current.moe!=register_only && !sampler.pending);
+    ++breaks;
+    if (stop_on_break) stop_high=false;
+    return true;
+}
+bool lks_motor_pwm_make(uint8_t next,uint16_t duty)
+{
+    assert(step.blank && fake.current.moe!=register_only && !sampler.pending);
+    assert(next==(sector+1u)%6u && sixstep_duty_valid(duty));
+    ++makes;
+    if (fail_on_make) {
+        fake.current.eif=FAKE_FAIL1;
+        Fake_SetMoe(0);
+    }
+    return true;
+}
 FakeAdc fake_adc;
 uint32_t MCPWM0_IE0, MCPWM0_IF0;
 #ifdef MOTOR_TIMING_TRACE
@@ -125,13 +144,15 @@ bool lks_current_stream_ready(void)
 #endif
     return true;
 }
-void lks_current_stream_select(LksCurrentSampler *s,uint8_t sector_id,uint8_t sink)
+bool lks_current_stream_select(LksCurrentSampler *s,uint8_t sector_id,uint8_t sink)
 {
     SixstepState phases;
-    assert(!s->streaming && !s->pending && sixstep_get(sector_id,&phases));
+    assert((!s->streaming || step.blank) && !s->pending && sixstep_get(sector_id,&phases));
+    if (s->streaming && s->trigger.phase_mask!=(1u<<sink)) ++changes;
     assert(sink==phases.sink_phase);
     s->trigger.sector=sector_id;
     s->trigger.phase_mask=1u<<sink;
+    return true;
 }
 void lks_current_stream_enable(LksCurrentSampler *s)
 {
@@ -532,43 +553,50 @@ static void check_auto_start(void)
     stop_high=true;
     assert(state==MOTOR_STOP && !fake.current.moe && !pending);
     const MotorBemfSettings settings={1000u,50000u,3u,true};
-    MotorParameters takeover_limits=limits;
-    takeover_limits.start_timeout_ticks=9600000u;
-    assert(motor_configure(&takeover_limits));
-    assert(motor_configure_bemf(&settings));
-    align_ready();
-    assert(motor_request_auto_start());
-    assert(step_delay && !motor_speed_duty(100u));
-    motor_commutation_timer(); /* Early timer wake must not advance the sector. */
-    assert(!pending && state==MOTOR_AUTO_ALIGN);
-    uint8_t edges=0;
-    bool changed=false;
-    for (unsigned i=0;i<takeover_limits.start_timeout_ticks/MOTOR_PWM_PERIOD_TICKS+2u && active();++i) {
-        if (tracking_bemf() && tracking.accepted && motor_clock()-open_due<0x80000000u)
-            motor_commutation_timer();
-        auto_cycle();
-        if (!tracking_bemf() || pending || resume_after_update) continue;
-        uint32_t now=motor_clock();
-        if (tracking.accepted || now-tracking.applied<open_interval/2u || edges>=4u) continue;
-        SixstepState expected;
-        assert(sixstep_get(motor_applied_sector,&expected));
-        assert(!motor_bemf_edge(expected.floating_phase,tracking.rising,tracking.applied));
-        assert(!motor_bemf_edge(expected.sink_phase,tracking.rising,now));
-        assert(!motor_bemf_edge(expected.floating_phase,!tracking.rising,now));
-        assert(motor_bemf_edge(expected.floating_phase,tracking.rising,now));
-        assert(!motor_bemf_edge(expected.floating_phase,tracking.rising,now));
-        ++edges;
-        if (edges==3u) {
-            assert(state==MOTOR_CLOSED_LOOP && motor_speed_rpm()>0u);
-            assert(motor_speed_duty(110u) && !motor_speed_duty(301u));
+    for (unsigned mode=0;mode<3u;++mode) {
+        continuous=mode!=0u;
+        MotorParameters takeover_limits=limits;
+        takeover_limits.start_timeout_ticks=9600000u;
+        assert(motor_configure(&takeover_limits));
+        assert(motor_configure_bemf(&settings));
+        align_ready();
+        assert(motor_request_auto_start());
+        assert(step_delay && !motor_speed_duty(100u));
+        motor_commutation_timer(); /* Early timer wake must not advance the sector. */
+        assert(!pending && state==MOTOR_AUTO_ALIGN);
+        uint8_t edges=0;
+        bool changed=false;
+        for (unsigned i=0;i<takeover_limits.start_timeout_ticks/MOTOR_PWM_PERIOD_TICKS+2u && active();++i) {
+            if (tracking_bemf() && tracking.accepted && motor_clock()-open_due<0x80000000u)
+                motor_commutation_timer();
+            auto_cycle();
+            if (!tracking_bemf() || pending || resume_after_update || step.queued) continue;
+            uint32_t now=motor_clock();
+            if (tracking.accepted || now-tracking.applied<open_interval/2u || (mode!=2u && edges>=4u)) continue;
+            SixstepState expected;
+            assert(sixstep_get(motor_applied_sector,&expected));
+            assert(!motor_bemf_edge(expected.floating_phase,tracking.rising,tracking.applied));
+            assert(!motor_bemf_edge(expected.sink_phase,tracking.rising,now));
+            assert(!motor_bemf_edge(expected.floating_phase,!tracking.rising,now));
+            assert(motor_bemf_edge(expected.floating_phase,tracking.rising,now));
+            assert(!motor_bemf_edge(expected.floating_phase,tracking.rising,now));
+            ++edges;
+            if (edges==3u) {
+                assert(state==MOTOR_CLOSED_LOOP && motor_speed_rpm()>0u);
+                assert(motor_speed_duty(110u) && !motor_speed_duty(301u));
+            }
+            if (edges==4u) changed=applied_duty==110u;
         }
-        if (edges==4u) changed=applied_duty==110u;
+        printf("R2 edges=%u duty_update=%u stop=%u detail=%u\n",edges,changed,stop_reason,stop_detail);
+        assert(step_delay==0u);
+        if (mode==2u) {
+            assert(edges>4u && changed && state==MOTOR_STOP && stop_reason==STOP_ENERGY);
+            assert(stop_detail>=takeover_limits.start_timeout_ticks && stop_detail>launch_budget);
+        } else assert(edges==4u && changed && state==MOTOR_STOP && stop_reason==STOP_BEMF_LOST);
+        assert(!fake.current.moe && !motor_bemf_edge(0u,true,motor_clock()));
+        assert(motor_configure_bemf(NULL));
     }
-    printf("R2 edges=%u duty_update=%u stop=%u detail=%u\n",edges,changed,stop_reason,stop_detail);
-    assert(step_delay==0u);
-    assert(edges==4u && changed && state==MOTOR_STOP && stop_reason==STOP_BEMF_LOST);
-    assert(!fake.current.moe && !motor_bemf_edge(0u,true,motor_clock()));
-    assert(motor_configure_bemf(NULL));
+    continuous=false;
     MotorBemfSettings bad=settings;
     bad.required_edges=1;
     assert(!motor_configure_bemf(&bad));
@@ -728,6 +756,96 @@ static void check_continuous_races(void)
     puts("RT-02B steady configuration, stale sector and ADC completion races PASS");
 }
 
+/** Exercise both event orders and the protection fence at each transaction phase. */
+static void check_steps(void)
+{
+    const MotorParameters limits={1u,300u,200u,20u*OPEN_MIN_INTERVAL_TICKS};
+    calibration.version=1u;
+    assert(motor_configure(&limits));
+    continuous=true;
+    for (unsigned scenario=0;scenario<7u;++scenario) {
+        align_ready();
+        assert(motor_request_open_loop(3u,OPEN_MIN_INTERVAL_TICKS+scenario*MOTOR_PWM_PERIOD_TICKS));
+        unsigned configs=stream_configurations, enables=fake.enable_calls;
+        unsigned before=makes, off=breaks, writes=changes, discarded=step.discarded;
+        for (unsigned n=0;n<(scenario ? 1u : 12u);++n) {
+            uint8_t old=sector;
+            pwm_boundary();
+            assert(sampler.pending);
+            open_due=motor_clock(); /* timer while the old conversion is in flight */
+            motor_commutation_timer();
+            motor_commutation_timer();
+            assert(step.queued && !step.blank && sector==old);
+            if (scenario==1u) { motor_request_stop(); break; }
+            adc_complete();
+            assert(frame.sector==old && frame_current);
+            if (scenario==6u) {
+                stale_conversion=true;
+                pwm_boundary();
+                stale_conversion=false;
+                assert(makes==before && breaks==off && !frame_current);
+                break;
+            }
+            stop_on_break=scenario==2u;
+            pwm_boundary();
+            stop_high=true;
+            stop_on_break=false;
+            if (scenario==2u) break;
+            assert(step.blank && !frame_current && motor_applied_sector==UINT8_MAX);
+            adc_complete();
+            assert(!frame_current && step.discarded==discarded+n+1u);
+            if (scenario==3u) { motor_request_stop(); break; }
+            fail_on_make=scenario==5u;
+            pwm_boundary();
+            fail_on_make=false;
+            if (scenario==5u) break;
+            assert(step.awaiting && sector==(old+1u)%6u && !step.queued);
+            assert(step.confirmed-step.off>=48u && step.confirmed-step.requested<3u*MOTOR_PWM_PERIOD_TICKS);
+            if (scenario==4u) { motor_request_stop(); break; }
+            adc_complete();
+            assert(frame_current && frame.sector==sector && sample_usable());
+            assert(configs==stream_configurations && fake.enable_calls==enables);
+        }
+        if (!scenario) {
+            assert(makes-before==12u && breaks-off==12u && changes-writes==6u);
+            motor_request_stop();
+        }
+        motor_commutation_timer();
+        motor_pwm_irq();
+        assert(!step.queued && !fake.current.moe && fake.enable_calls==enables);
+        if (scenario==5u) {
+            assert(state==MOTOR_FAULT && Protection_GetState()==FAULT_LATCHED);
+            fake.current.eif=0u;
+            assert(motor_request_clear());
+            motor_request_stop();
+        } else assert(state==MOTOR_STOP);
+    }
+    calibration.version=0u;
+    register_only=true;
+    step.count=0u;
+    /* Put the first register-only deadline just across the uint32 wrap. */
+    uint32_t target=UINT32_MAX-OPEN_MIN_INTERVAL_TICKS/2u;
+    while (motor_clock()!=target) {
+        uint32_t left=target-motor_clock();
+        clock_regs.VAL=(clock_regs.VAL-(left>0xffffffu ? 0xffffffu : left))&0xffffffu;
+    }
+    assert(motor_request_clear());
+    unsigned initial=step.count, calls=fake.enable_calls;
+    for (unsigned i=0;i<15u*OPEN_MIN_INTERVAL_TICKS/MOTOR_PWM_PERIOD_TICKS && realtime_enabled;++i) {
+        pwm_boundary();
+        if (!realtime_enabled) break;
+        adc_complete();
+        assert(!fake.current.moe && motor_applied_sector==UINT8_MAX);
+        if (dry_started && motor_clock()-dry_due<0x80000000u) motor_commutation_timer();
+        clock_regs.VAL=(clock_regs.VAL-1u)&0xffffffu;
+    }
+    assert(state==MOTOR_STOP && dry_cancelled && calls==fake.enable_calls);
+    assert(step.count==initial+12u && !step_delay && motor_clock()<target);
+    puts("COMM01 disarmed 12 maps across uint32 wrap, no enable, final STOP PASS");
+    register_only=continuous=false;
+    puts("COMM01 12 steps, 6 sink changes, 12 blank samples, TIMER/ADC, STOP/FAIL PASS");
+}
+
 int main(void)
 {
     const MotorParameters limits={1u,300u,200u,192000u};
@@ -870,6 +988,7 @@ int main(void)
     check_open_loop_on_clock();
     check_startup_encoding();
     check_auto_start();
+    check_steps();
     check_alignment();
 #ifdef MOTOR_TIMING_TRACE
     assert(motor_request_clear());

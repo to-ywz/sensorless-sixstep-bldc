@@ -203,16 +203,20 @@ bool lks_current_stream_prepare(LksCurrentSampler *sampler, uint8_t sector,
     return true;
 }
 
-void lks_current_stream_select(LksCurrentSampler *sampler, uint8_t sector, uint8_t sink)
+bool lks_current_stream_select(LksCurrentSampler *sampler, uint8_t sector, uint8_t sink)
 {
+    if (sink>=CURRENT_PHASES || sector>=6u || sampler->pending || !adc_idle()) return false;
     uint8_t mask=(uint8_t)(1u<<sink);
     if (mask!=sampler->trigger.phase_mask) {
         /* Slot zero uses the low nibble. Gain is fixed at carrier startup. */
         ADC0->CHN0=(ADC0->CHN0 & ~ADCx_CHN0_PDS0_MASK) | stream_channels[sink];
         ++g_m3_adc_debug.stream_channel_writes;
-        sampler->trigger.phase_mask=mask;
     }
+    /* Only publish the new owner after channel readback, before TADC. */
+    if ((ADC0->CHN0 & ADCx_CHN0_PDS0_MASK)!=stream_channels[sink]) return false;
+    sampler->trigger.phase_mask=mask;
     sampler->trigger.sector=sector;
+    return true;
 }
 
 bool lks_current_stream_read(LksCurrentSampler *sampler, uint16_t *word)

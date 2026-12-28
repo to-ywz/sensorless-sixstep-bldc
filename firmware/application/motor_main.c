@@ -12,7 +12,7 @@ int main(void)
     board_init_safe();
     board_stop_init();
     lks_clock_init();
-    motor_runtime_init();
+    motor_runtime_init(0); /* No qualified BEMF profile on the power board. */
     for (;;) {
         motor_runtime_poll();
         uint32_t start=lks_clock_now();

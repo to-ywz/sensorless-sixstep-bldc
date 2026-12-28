@@ -24,6 +24,7 @@ typedef struct {
     uint8_t pole_pairs;
     uint16_t max_duty_permille;
     uint32_t max_current_ma;
+    /** Absolute finite-test ceiling including closed loop, never reset at handoff. */
     uint32_t start_timeout_ticks;
 } MotorParameters;
 /** Optional forward-only takeover. All times use motor_clock ticks. */
@@ -69,7 +70,8 @@ bool motor_request_auto_start(void);
 void motor_request_stop(void);
 bool motor_request_clear(void);
 /** Initialize the controller after safe board and clock setup. */
-void motor_runtime_init(void);
+/** NULL keeps BEMF disabled. Invalid settings stop before the carrier starts. */
+void motor_runtime_init(const MotorBemfSettings *boot_bemf);
 /** Run one cooperative foreground iteration. */
 void motor_runtime_poll(void);
 /** Return the foreground-owned motor state. */

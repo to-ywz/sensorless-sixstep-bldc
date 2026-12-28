@@ -60,6 +60,62 @@ MotorStageResult lks_motor_pwm_stage(uint8_t next, uint16_t duty)
     return MOTOR_STAGE_APPLIED;
 }
 
+#ifdef COMM01_ISOLATED
+/** IO01/23 are absent from the shadow list. Never rely on UPDATE for IO. */
+static bool isolated_window(void)
+{
+    int16_t tick=(int16_t)MCPWM0_CNT0;
+    return tick>=-MOTOR_PWM_HALF_PERIOD_TICKS && tick<MOTOR_STAGE_LATEST &&
+        !(MCPWM0_IF0 & MCPWM0_IF0_T0_IF_BIT) &&
+        (MCPWM0_TCLK & MCPWM0_TCLK_BASE_CNT0_EN_BIT) &&
+        !(MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT) &&
+        !(MCPWM0_EIF & FAIL1_FLAG) && !board_stop_pressed() &&
+        !LksProtection_P0ReadRaw();
+}
+
+bool lks_motor_pwm_break(void)
+{
+    if (!isolated_window()) return false;
+    MCPWM0_PRT=PRT_UNLOCK;
+    MCPWM0_IO01=IO_PAIR_OFF | (IO_PAIR_OFF<<8);
+    MCPWM0_IO23=(MCPWM0_IO23 & 0xff00u) | IO_PAIR_OFF;
+    MCPWM0_PRT=PRT_LOCK;
+    __DSB();
+    return MCPWM0_IO01==(IO_PAIR_OFF | (IO_PAIR_OFF<<8)) &&
+        (MCPWM0_IO23 & 255u)==IO_PAIR_OFF && isolated_window();
+}
+
+bool lks_motor_pwm_make(uint8_t next, uint16_t duty)
+{
+    SixstepState phases;
+    uint32_t io[3]={IO_PAIR_OFF,IO_PAIR_OFF,IO_PAIR_OFF};
+    if (!sixstep_get(next,&phases) || !sixstep_duty_valid(duty) ||
+        !isolated_window() || MCPWM0_IO01!=(IO_PAIR_OFF | (IO_PAIR_OFF<<8)) ||
+        (MCPWM0_IO23 & 255u)!=IO_PAIR_OFF) return false;
+    io[phases.pwm_phase]=IO_HIGH_SIDE_PWM;
+    io[phases.sink_phase]=IO_LOW_SIDE_ON;
+    uint32_t width=motor_pwm_width(duty);
+    uint16_t lo=(uint16_t)(0u-width/2u), hi=(uint16_t)(width-width/2u);
+    MCPWM0_PRT=PRT_UNLOCK;
+    MCPWM0_TH00=MCPWM0_TH10=MCPWM0_TH20=lo;
+    MCPWM0_TH01=MCPWM0_TH11=MCPWM0_TH21=hi;
+    MCPWM0_UPDATE=0x3fu;
+    MCPWM0_PRT=PRT_LOCK;
+    __DSB();
+    if ((uint16_t)MCPWM0_TH00!=lo || (uint16_t)MCPWM0_TH10!=lo ||
+        (uint16_t)MCPWM0_TH20!=lo || (uint16_t)MCPWM0_TH01!=hi ||
+        (uint16_t)MCPWM0_TH11!=hi || (uint16_t)MCPWM0_TH21!=hi ||
+        !isolated_window()) return false;
+    MCPWM0_PRT=PRT_UNLOCK;
+    MCPWM0_IO01=io[0] | (io[1]<<8);
+    MCPWM0_IO23=(MCPWM0_IO23 & 0xff00u) | io[2];
+    MCPWM0_PRT=PRT_LOCK;
+    __DSB();
+    return MCPWM0_IO01==(io[0] | (io[1]<<8)) &&
+        (MCPWM0_IO23 & 255u)==io[2] && isolated_window();
+}
+#endif
+
 bool lks_bemf_inputs(void)
 {
     ProtectionSnapshot safe;
