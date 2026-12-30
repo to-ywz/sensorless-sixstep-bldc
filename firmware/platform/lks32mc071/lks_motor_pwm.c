@@ -60,61 +60,68 @@ MotorStageResult lks_motor_pwm_stage(uint8_t next, uint16_t duty)
     return MOTOR_STAGE_APPLIED;
 }
 
-#ifdef COMM01_ISOLATED
-/** IO01/23 are absent from the shadow list. Never rely on UPDATE for IO. */
-static bool isolated_window(void)
+/** This path never writes MOE, clears FAIL or restarts the carrier. */
+static bool live_permit(void)
 {
-    int16_t tick=(int16_t)MCPWM0_CNT0;
-    return tick>=-MOTOR_PWM_HALF_PERIOD_TICKS && tick<MOTOR_STAGE_LATEST &&
-        !(MCPWM0_IF0 & MCPWM0_IF0_T0_IF_BIT) &&
-        (MCPWM0_TCLK & MCPWM0_TCLK_BASE_CNT0_EN_BIT) &&
-        !(MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT) &&
-        !(MCPWM0_EIF & FAIL1_FLAG) && !board_stop_pressed() &&
-        !LksProtection_P0ReadRaw();
+    return !board_stop_pressed() && !(MCPWM0_EIF & FAIL1_FLAG) &&
+        !LksProtection_P0ReadRaw() && (MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT) &&
+        (MCPWM0_TCLK & MCPWM0_TCLK_BASE_CNT0_EN_BIT);
 }
 
-bool lks_motor_pwm_break(void)
+static uint32_t read_pair(uint8_t phase)
 {
-    if (!isolated_window()) return false;
+    return phase==2u ? MCPWM0_IO23 & 255u : (MCPWM0_IO01>>(8u*phase)) & 255u;
+}
+
+/** Preserve the other byte including the common leg. No polarity changes. */
+static bool set_pair(uint8_t phase,uint32_t mode)
+{
+    if (!live_permit()) return false;
     MCPWM0_PRT=PRT_UNLOCK;
-    MCPWM0_IO01=IO_PAIR_OFF | (IO_PAIR_OFF<<8);
-    MCPWM0_IO23=(MCPWM0_IO23 & 0xff00u) | IO_PAIR_OFF;
+    if (phase==2u) MCPWM0_IO23=(MCPWM0_IO23 & 0xff00u) | mode;
+    else {
+        unsigned shift=8u*phase;
+        MCPWM0_IO01=(MCPWM0_IO01 & ~(255u<<shift)) | (mode<<shift);
+    }
     MCPWM0_PRT=PRT_LOCK;
     __DSB();
-    return MCPWM0_IO01==(IO_PAIR_OFF | (IO_PAIR_OFF<<8)) &&
-        (MCPWM0_IO23 & 255u)==IO_PAIR_OFF && isolated_window();
+    return read_pair(phase)==mode && live_permit();
 }
 
-bool lks_motor_pwm_make(uint8_t next, uint16_t duty)
+bool lks_motor_pwm_adjacent(uint8_t from,uint8_t to)
 {
-    SixstepState phases;
-    uint32_t io[3]={IO_PAIR_OFF,IO_PAIR_OFF,IO_PAIR_OFF};
-    if (!sixstep_get(next,&phases) || !sixstep_duty_valid(duty) ||
-        !isolated_window() || MCPWM0_IO01!=(IO_PAIR_OFF | (IO_PAIR_OFF<<8)) ||
-        (MCPWM0_IO23 & 255u)!=IO_PAIR_OFF) return false;
-    io[phases.pwm_phase]=IO_HIGH_SIDE_PWM;
-    io[phases.sink_phase]=IO_LOW_SIDE_ON;
+    SixstepState old, next;
+    if (!sixstep_get(from,&old) || !sixstep_get(to,&next) ||
+        to!=(from+1u)%6u || !live_permit() ||
+        read_pair(old.pwm_phase)!=IO_HIGH_SIDE_PWM ||
+        read_pair(old.sink_phase)!=IO_LOW_SIDE_ON ||
+        read_pair(old.floating_phase)!=IO_PAIR_OFF) return false;
+    /* The incoming pair was off for the preceding sector. Neither pair
+     * switches directly between P and N. Keep configured dead time and FAIL. */
+    bool keep_pwm=old.pwm_phase==next.pwm_phase;
+    return set_pair(next.floating_phase,IO_PAIR_OFF) &&
+        set_pair(old.floating_phase,keep_pwm ? IO_LOW_SIDE_ON : IO_HIGH_SIDE_PWM) &&
+        read_pair(next.pwm_phase)==IO_HIGH_SIDE_PWM &&
+        read_pair(next.sink_phase)==IO_LOW_SIDE_ON && live_permit();
+}
+
+bool lks_motor_pwm_duty(uint16_t duty)
+{
+    if (!sixstep_duty_valid(duty) || !live_permit()) return false;
     uint32_t width=motor_pwm_width(duty);
     uint16_t lo=(uint16_t)(0u-width/2u), hi=(uint16_t)(width-width/2u);
+    if ((int16_t)MCPWM0_CNT0>=-(int32_t)(width/2u+256u)) return false;
     MCPWM0_PRT=PRT_UNLOCK;
     MCPWM0_TH00=MCPWM0_TH10=MCPWM0_TH20=lo;
     MCPWM0_TH01=MCPWM0_TH11=MCPWM0_TH21=hi;
     MCPWM0_UPDATE=0x3fu;
     MCPWM0_PRT=PRT_LOCK;
     __DSB();
-    if ((uint16_t)MCPWM0_TH00!=lo || (uint16_t)MCPWM0_TH10!=lo ||
-        (uint16_t)MCPWM0_TH20!=lo || (uint16_t)MCPWM0_TH01!=hi ||
-        (uint16_t)MCPWM0_TH11!=hi || (uint16_t)MCPWM0_TH21!=hi ||
-        !isolated_window()) return false;
-    MCPWM0_PRT=PRT_UNLOCK;
-    MCPWM0_IO01=io[0] | (io[1]<<8);
-    MCPWM0_IO23=(MCPWM0_IO23 & 0xff00u) | io[2];
-    MCPWM0_PRT=PRT_LOCK;
-    __DSB();
-    return MCPWM0_IO01==(io[0] | (io[1]<<8)) &&
-        (MCPWM0_IO23 & 255u)==io[2] && isolated_window();
+    return live_permit() && (int16_t)MCPWM0_CNT0<-(int32_t)(width/2u) &&
+        (uint16_t)MCPWM0_TH00==lo && (uint16_t)MCPWM0_TH01==hi &&
+        (uint16_t)MCPWM0_TH10==lo && (uint16_t)MCPWM0_TH11==hi &&
+        (uint16_t)MCPWM0_TH20==lo && (uint16_t)MCPWM0_TH21==hi;
 }
-#endif
 
 bool lks_bemf_inputs(void)
 {

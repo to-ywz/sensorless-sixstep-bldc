@@ -91,7 +91,6 @@ static void publish_arm_fault(unsigned reason, LksCurrentPwmEvent event)
 }
 #endif
 static uint16_t applied_duty;
-static bool resume_after_update;
 static uint32_t stop_reason, stop_detail;
 static uint32_t stage_cycle;
 
@@ -114,22 +113,12 @@ enum { OPEN_MIN_INTERVAL_TICKS=10u*STATE_PERIOD_TICKS,
        EXEC_MIN_TICKS=4u*MOTOR_PWM_PERIOD_TICKS,
        CLOSED_MAX_TICKS=0x3fffffffu };
 static uint32_t launch_budget, transfer_budget;
-#if defined(COMM01_ISOLATED) || defined(TEST_MOTOR_IRQ)
-#define COMM01_ENGINE
-#ifdef COMM01_ISOLATED
-static const bool continuous=true, register_only=true;
-#else
-static bool continuous, register_only;
-#endif
-static uint32_t dry_due;
-static bool dry_started, dry_cancelled;
-/* Single writer at each priority-0 IRQ. STOP cancels under its existing mask. */
+/** Serialized motor IRQs. STOP invalidates the outstanding acquisition. */
 static volatile struct {
-    uint32_t requested, off, committed, confirmed, detect_after, count, discarded;
-    bool queued, blank, awaiting;
+    uint32_t due, confirmed, max_delay, discarded, count;
+    bool awaiting, discard;
 } step;
-#endif
-static uint32_t open_interval, open_due;
+static uint32_t open_interval, open_due; /* Closed loop reuses the single deadline only after a valid edge. */
 static MotorAlignParameters align_profile;
 static MotorStartupRamp startup_ramp;
 static uint32_t ramp_at, startup_phase_at, startup_centihz;
@@ -181,9 +170,6 @@ static bool tracking_bemf(void)
 bool motor_configure_bemf(const MotorBemfSettings *settings)
 {
     if ((state!=MOTOR_IDLE && state!=MOTOR_STOP) || pending) return false;
-#ifdef COMM01_ISOLATED
-    if (settings) return false; /* No CMP pin changes during the register test. */
-#endif
     if (settings && (settings->required_edges<2u || settings->required_edges>16u || !settings->blank_ticks ||
         !settings->tolerance_ticks || settings->tolerance_ticks>=CLOSED_MIN_TICKS/4u ||
         settings->blank_ticks>=CLOSED_MIN_TICKS/2u-settings->tolerance_ticks))
@@ -287,17 +273,11 @@ void motor_request_stop(void)
     uint32_t key=LksProtection_EnterCritical();
     if (!stop_reason) stop_reason=board_stop_pressed() ? STOP_INPUT : STOP_REQUEST;
     realtime_enabled=false;
-#ifdef COMM01_ENGINE
-    step.queued=step.blank=step.awaiting=false;
-    if (register_only) dry_cancelled=true;
-    if (continuous || bemf.required_edges) lks_step_cancel();
-#else
-    if (bemf.required_edges) lks_step_cancel();
-#endif
+    step.awaiting=step.discard=false;
+    lks_step_cancel();
     tracking.consecutive=0;
     tracking.accepted=false;
     speed_duty=0;
-    resume_after_update=false;
     ready_after_update=false;
     if (adc_ready) {
         lks_current_cancel(&sampler);
@@ -316,9 +296,6 @@ void motor_request_stop(void)
 
 bool motor_request_clear(void)
 {
-#ifdef COMM01_ISOLATED
-    return false; /* STOP freezes evidence until reset. */
-#endif
     if (board_stop_pressed()) return false;
     if (state!=MOTOR_STOP) {
         if (state!=MOTOR_FAULT || board_stop_pressed() || Protection_RequestClear()!=PROTECTION_OK)
@@ -357,9 +334,6 @@ static bool auto_profile_valid(void)
 /** Serialize the start gate and state publication with PWM/ADC events. */
 static bool request_start(MotorState next_state, uint8_t expected_sector, uint32_t interval)
 {
-#ifdef COMM01_ISOLATED
-    return false; /* No start command in the register-only image. */
-#endif
     ProtectionSnapshot safety;
     uint32_t key=LksProtection_EnterCritical();
     LksProtection_Read(&safety);
@@ -398,12 +372,8 @@ static bool request_start(MotorState next_state, uint8_t expected_sector, uint32
                 ready_after_update=false;
             }
             state=next_state;
-            if ((bemf.required_edges
-#ifdef COMM01_ENGINE
-                || continuous
-#endif
-                ) && (state==MOTOR_AUTO_ALIGN || state==MOTOR_OPEN_LOOP))
-                lks_step_timer(open_due-motor_clock());
+            if (state==MOTOR_AUTO_ALIGN) lks_step_timer(align_profile.hold_ticks);
+            else if (state==MOTOR_OPEN_LOOP) lks_step_timer(open_due-motor_clock());
         } else {
             ready=false;
             motor_request_stop();
@@ -459,45 +429,13 @@ bool motor_request_auto_start(void)
     return request_start(MOTOR_AUTO_ALIGN,align_profile.sector,0u);
 }
 
-/** Queue a sector change under the same protection and staging rules. */
-static bool request_sector(uint8_t next, uint16_t duty, bool automatic)
+/** Only the disarmed initial map is staged at T0. */
+bool motor_request_sector(uint8_t next, uint16_t duty)
 {
     SixstepState phases;
     if (!sixstep_get(next,&phases) || !sixstep_duty_valid(duty)) return false;
-#ifdef COMM01_ENGINE
-    if (continuous && automatic) {
-        /* TIMER1 only posts a request. Even an outstanding ADC still owns
-         * its old sector until the following boundary. */
-        if (!automatic_commutation() || pending || step.queued || step.awaiting ||
-            board_stop_pressed() || !duty || duty>parameters.max_duty_permille ||
-            !sample_usable() || Protection_GetState()!=RUNNING) return false;
-        requested_sector=next;
-        requested_sink=phases.sink_phase;
-        requested_duty=duty;
-        step.requested=motor_clock();
-        step.queued=true;
-        return true;
-    }
-#ifdef COMM01_ISOLATED
-    return false; /* The isolated sequence owns the map exclusively. */
-#endif
-#endif
     uint32_t key=LksProtection_EnterCritical();
-    bool accepted=!automatic && !pending && adc_ready && state==MOTOR_IDLE && !board_stop_pressed();
-    if ((automatic ? automatic_commutation() : (state==MOTOR_STARTUP || state==MOTOR_RUN)) &&
-        !pending && !resume_after_update && !board_stop_pressed() &&
-        duty && duty<=parameters.max_duty_permille && sample_usable()) {
-        /* Use the manager to stop before reprogramming immediate output registers. */
-        if (Protection_RequestStop()==PROTECTION_OK) {
-            lks_current_cancel(&sampler);
-            frame_current=false;
-            ++frame_epoch;
-            lks_current_clear_pwm_events();
-            accepted=lks_motor_pwm_start_carrier();
-            resume_after_update=accepted;
-        }
-        if (!accepted) motor_request_stop();
-    }
+    bool accepted=state==MOTOR_IDLE && !pending && adc_ready && !board_stop_pressed();
     if (accepted) {
         requested_sector=next;
         requested_sink=phases.sink_phase;
@@ -509,12 +447,7 @@ static bool request_sector(uint8_t next, uint16_t duty, bool automatic)
     return accepted;
 }
 
-bool motor_request_sector(uint8_t next, uint16_t duty)
-{
-    return request_sector(next,duty,false);
-}
-
-/** Select the floating phase only after a successful stage and re-enable. */
+/** Route the confirmed map's floating phase. */
 static void begin_bemf_sector(uint32_t now)
 {
     SixstepState phases;
@@ -535,10 +468,14 @@ static void begin_bemf_sector(uint32_t now)
 
 bool motor_bemf_edge(uint8_t phase, bool rising, uint32_t captured)
 {
-#ifdef COMM01_ENGINE
-    if (step.queued || step.awaiting) return false;
-#endif
-    if (!tracking_bemf() || pending || resume_after_update || tracking.accepted ||
+    if (state==MOTOR_RAMP_UP && bemf.required_edges && phase==tracking.phase &&
+        rising==tracking.rising && captured-tracking.applied>=bemf.blank_ticks &&
+        captured-tracking.applied<=open_interval && sample_protection_ok()) {
+        tracking.last_edge=captured;
+        lks_bemf_mask(); /* Observe only. The ramp never transfers on an unqualified edge. */
+        return false;
+    }
+    if (!tracking_bemf() || pending || tracking.accepted ||
         phase!=tracking.phase || rising!=tracking.rising) return false;
     ++event_revision;
     if (!sample_protection_ok()) return false;
@@ -563,15 +500,16 @@ bool motor_bemf_edge(uint8_t phase, bool rising, uint32_t captured)
         open_due=captured+interval/2u;
     }
     uint32_t remaining=open_due-motor_clock();
-    if (remaining<0x80000000u) lks_step_timer(remaining);
+    if (remaining>=0x80000000u) {
+        stop_with_reason(STOP_OPEN_TIMING,0u-remaining);
+        return false;
+    }
+    lks_step_timer(remaining);
     return true;
 }
 
-/** Stop on the total open-loop budget, or queue one forward step at T0.
- * Absolute deadlines prevent drift. A missed boundary is never caught up by
- * issuing multiple changes. Isolated requests commit only at T0.
- */
-static bool service_open_loop(uint32_t now, bool at_boundary)
+/** TIMER1 alone advances sectors. Other callers only enforce deadlines. */
+static bool service_commutation(uint32_t now, bool timer_event)
 {
     if (!automatic_commutation() && state!=MOTOR_AUTO_ALIGN) return false;
     if (board_stop_pressed()) {
@@ -596,48 +534,55 @@ static bool service_open_loop(uint32_t now, bool at_boundary)
         return true;
     }
     if (state==MOTOR_AUTO_ALIGN) {
-        if (!at_boundary || now-startup_at<align_profile.hold_ticks) return false;
+        if (now-startup_at<align_profile.hold_ticks) return false;
         state=MOTOR_AUTO_OPEN;
         startup_phase_at=now;
     }
-#ifdef COMM01_ENGINE
-    if (step.queued) {
-        if (now-step.requested>=3u*MOTOR_PWM_PERIOD_TICKS) {
-            stop_with_reason(STOP_STAGE_TIMEOUT,now-step.requested);
-            return true;
-        }
-        return false;
-    }
-#endif
-    if (tracking_bemf() && !pending && !resume_after_update && !tracking.accepted &&
+    if (tracking_bemf() && !pending && !tracking.accepted &&
         now-tracking.applied>open_interval/2u+bemf.tolerance_ticks) {
         stop_with_reason(STOP_BEMF_LOST,sector);
         return true;
     }
+    if (state==MOTOR_CLOSED_LOOP && !tracking.accepted) return false;
     uint32_t late=now-open_due;
     if (late>=0x80000000u) return false;
-    if (late>=MOTOR_PWM_PERIOD_TICKS || resume_after_update || pending) {
+    if (late>=MOTOR_PWM_PERIOD_TICKS || pending) {
         stop_with_reason(STOP_OPEN_TIMING,late);
         return true;
     }
-    if (!at_boundary) return false;
+    if (!timer_event) return false;
     if (tracking_bemf() && !tracking.accepted) {
         stop_with_reason(STOP_BEMF_LOST,sector);
         return true;
     }
     uint16_t duty=state==MOTOR_CLOSED_LOOP && speed_duty ? speed_duty : applied_duty;
     uint8_t next;
-    if (!sixstep_next(motor_applied_sector,0u,&next) ||
-        !request_sector(next,duty,true)) {
-        stop_with_reason(STOP_OPEN_TIMING,late);
-    } else {
-        if (tracking_bemf()) {
-            open_due+=open_interval;
-#ifdef COMM01_ENGINE
-            if (continuous) return false;
-#endif
-            return true;
-        }
+    SixstepState map;
+    if (!sixstep_next(sector,0u,&next) || !sixstep_get(next,&map) ||
+        step.awaiting || !sample_usable() || !duty || duty>parameters.max_duty_permille ||
+        Protection_GetState()!=RUNNING || !sample_protection_ok() ||
+        !lks_motor_pwm_adjacent(sector,next) || !sample_protection_ok()) {
+        if (realtime_enabled) stop_with_reason(STOP_STAGE_REJECTED,sector);
+        return true;
+    }
+    step.due=open_due;
+    step.confirmed=motor_clock();
+    uint32_t delay=step.confirmed-step.due;
+    if (delay>step.max_delay) step.max_delay=delay;
+    if (delay>=MOTOR_PWM_PERIOD_TICKS) {
+        stop_with_reason(STOP_OPEN_TIMING,delay);
+        return true;
+    }
+    ++step.count;
+    step.discard=sampler.pending;
+    step.awaiting=true;
+    frame_current=false;
+    stream_epoch=++frame_epoch;
+    sector=motor_applied_sector=next;
+    requested_sink=map.sink_phase;
+    requested_duty=duty;
+    stage_cycle=cycle;
+    if (!tracking_bemf()) {
         uint32_t ramp_elapsed=open_due-ramp_at;
         if (state!=MOTOR_OPEN_LOOP && ramp_elapsed<0x80000000u) {
             uint32_t elapsed_ms=ramp_elapsed/STARTUP_TICKS_PER_MS;
@@ -650,71 +595,33 @@ static bool service_open_loop(uint32_t now, bool at_boundary)
             }
         }
         open_due+=open_interval;
+    } else if (state==MOTOR_BEMF_TRANSITION) open_due+=open_interval;
+    if (ready_after_update) {
+        ready_after_update=false;
+        state=bemf.required_edges ? MOTOR_BEMF_TRANSITION : MOTOR_OPEN_LOOP_READY;
+        tracking.consecutive=0;
+        transfer_budget=(bemf.required_edges+1u)*open_interval;
+        startup_phase_at=step.confirmed;
     }
-#ifdef COMM01_ENGINE
-    if (continuous && step.queued) return false; /* still service this T0 */
-#endif
+    if (tracking_bemf()) begin_bemf_sector(step.confirmed);
+    else if (bemf.required_edges && state==MOTOR_RAMP_UP) begin_bemf_sector(step.confirmed);
     return true;
 }
 
-#ifdef COMM01_ENGINE
-/** TIMER1 and T0 share one absolute deadline. The first to observe it
- * consumes it once. An early timer interrupt only rearms the one-shot. */
-static void dry_request(uint32_t now, bool timer)
-{
-    if (!dry_started || dry_cancelled || step.queued || !realtime_enabled ||
-        state!=MOTOR_IDLE || !sample_protection_ok()) return;
-    uint32_t late=now-dry_due;
-    if (late>=0x80000000u) {
-        if (timer) lks_step_timer(dry_due-now);
-        return;
-    }
-    if (late>=MOTOR_PWM_PERIOD_TICKS) {
-        stop_with_reason(STOP_OPEN_TIMING,late);
-        return;
-    }
-    if (step.count>=12u) {
-        motor_request_stop();
-        return;
-    }
-    SixstepState map;
-    requested_sector=(uint8_t)((sector+1u)%6u);
-    if (!sixstep_get(requested_sector,&map)) {
-        stop_with_reason(STOP_STAGE_REJECTED,requested_sector);
-        return;
-    }
-    requested_sink=map.sink_phase;
-    requested_duty=100u;
-    step.requested=now;
-    step.queued=true;
-    dry_due+=OPEN_MIN_INTERVAL_TICKS;
-}
-#endif
-
 void motor_commutation_timer(void)
 {
-#ifdef COMM01_ENGINE
-    if (register_only) {
-        ++event_revision;
-        dry_request(motor_clock(),true);
-        return;
-    }
-    if (step.queued || step.awaiting) return;
-    if (!continuous && !bemf.required_edges) return;
-#else
-    if (!bemf.required_edges) return;
-#endif
-    if (!realtime_enabled || pending || resume_after_update ||
+    if (!realtime_enabled || pending ||
         (!automatic_commutation() && state!=MOTOR_AUTO_ALIGN)) return;
     ++event_revision;
-    if (!sample_protection_ok() || service_open_loop(motor_clock(),true)) return;
-#ifdef COMM01_ENGINE
-    if (step.queued) return;
-#endif
-    uint32_t due=tracking_bemf() && !tracking.accepted ?
+    if (!sample_protection_ok()) return;
+    (void)service_commutation(motor_clock(),true);
+    if (!realtime_enabled) return;
+    uint32_t due=state==MOTOR_AUTO_ALIGN ? startup_at+align_profile.hold_ticks :
+        tracking_bemf() && !tracking.accepted ?
         tracking.applied+open_interval/2u+bemf.tolerance_ticks+1u : open_due;
     uint32_t remaining=due-motor_clock();
     if (remaining<0x80000000u) lks_step_timer(remaining);
+    else stop_with_reason(STOP_OPEN_TIMING,0u-remaining);
 }
 
 #ifndef TEST_MOTOR_IRQ
@@ -763,12 +670,6 @@ static void reject_sample(uint32_t reason, int16_t tick)
     record_sample_fault(reason,tick);
     frame_current=false;
     lks_current_cancel(&sampler);
-#ifdef COMM01_ENGINE
-    if (register_only) {
-        stop_with_reason(STOP_SAMPLING,reason);
-        return;
-    }
-#endif
     if (active()) stop_with_reason(STOP_SAMPLING,reason);
 }
 
@@ -785,89 +686,6 @@ static bool sample_protection_ok(void)
     return true;
 }
 
-#ifdef COMM01_ENGINE
-/** Test the exact two-T0 transaction without granting output permission.
- * Production does not compile this path. No register operation can set MOE. */
-static bool continuous_boundary(uint32_t now)
-{
-    if (register_only) {
-        if (!dry_started && adc_received && !dry_cancelled) {
-            dry_started=true;
-            dry_due=now+OPEN_MIN_INTERVAL_TICKS;
-            lks_step_timer(OPEN_MIN_INTERVAL_TICKS);
-        }
-        if (!step.queued && now-dry_due<0x80000000u)
-            dry_request(now,false);
-        if (!realtime_enabled) return false;
-    }
-    if (!step.queued) return true;
-    if (!sampler.streaming || sampler.pending || !sample_protection_ok() ||
-        !lks_current_stream_ready()) goto blocked;
-    if (register_only) {
-        if (state!=MOTOR_IDLE || Protection_GetState()!=DISARMED) goto blocked;
-    } else if (!automatic_commutation() || Protection_GetState()!=RUNNING ||
-               (!step.blank && !sample_usable())) goto blocked;
-    if (!step.blank) {
-        if (!lks_motor_pwm_break() || !sample_protection_ok()) goto blocked;
-        step.off=motor_clock();
-        step.blank=true;
-        motor_applied_sector=UINT8_MAX;
-        frame_current=false;
-        stream_epoch=++frame_epoch;
-        return true;
-    }
-    /* A whole carrier slot separates the software IO writes. No busy wait.
-     * The 48 tick dead-time setting alone cannot protect software forcing. */
-    if (now-step.off<48u || now-step.requested>=3u*MOTOR_PWM_PERIOD_TICKS)
-        goto blocked;
-    step.committed=motor_clock();
-    if (!lks_motor_pwm_make(requested_sector,requested_duty) ||
-        !sample_protection_ok()) goto blocked;
-    step.confirmed=motor_clock(); /* upper bound on map latch, not gate edges */
-    LksCurrentPwmEvent check=lks_current_pwm_event();
-    if (check.boundary || check.tick>=MOTOR_STAGE_LATEST ||
-        !lks_current_stream_ready()) goto blocked;
-    if (!lks_current_stream_select(&sampler,requested_sector,requested_sink)) goto blocked;
-    check=lks_current_pwm_event();
-    if (check.boundary || check.tick>=MOTOR_STAGE_LATEST ||
-        motor_clock()-now>=MOTOR_PWM_HALF_PERIOD_TICKS || !sample_protection_ok())
-        goto blocked;
-    stream_epoch=++frame_epoch;
-    sector=requested_sector;
-    applied_duty=requested_duty;
-    step.blank=step.queued=false;
-    ++step.count;
-    if (register_only) {
-        uint32_t remaining=dry_due-motor_clock();
-        if (remaining>=0x80000000u) goto blocked;
-        lks_step_timer(remaining);
-        return true; /* MOE low, never claim an applied power sector. */
-    }
-    motor_applied_sector=sector;
-    step.awaiting=true;
-    if (ready_after_update) {
-        ready_after_update=false;
-        state=bemf.required_edges ? MOTOR_BEMF_TRANSITION : MOTOR_OPEN_LOOP_READY;
-        tracking.consecutive=0;
-        transfer_budget=(bemf.required_edges+1u)*open_interval;
-        startup_phase_at=step.confirmed;
-    }
-    if (tracking_bemf()) {
-        begin_bemf_sector(step.confirmed);
-        if (!realtime_enabled) return false;
-        step.detect_after=step.confirmed+bemf.blank_ticks;
-        lks_step_timer(open_interval/2u+bemf.tolerance_ticks+1u);
-    } else {
-        uint32_t left=open_due-motor_clock();
-        if (left>=0x80000000u) goto blocked;
-        lks_step_timer(left);
-    }
-    return true;
-blocked:
-    if (realtime_enabled) stop_with_reason(STOP_STAGE_REJECTED,requested_sector);
-    return false;
-}
-#endif
 
 /** @brief Commit the PWM boundary and prepare its synchronous sample. */
 static void service_pwm(void)
@@ -901,20 +719,23 @@ static void service_pwm(void)
         if (sampler.streaming) reject_sample(1u,event.tick);
         return;
     }
-    if (service_open_loop(now,true)) return;
-#ifdef COMM01_ENGINE
-    uint32_t prior_steps=step.count;
-    if (continuous && !continuous_boundary(now)) return;
-    if (continuous && (step.blank || step.count!=prior_steps)) {
-        LksCurrentPwmEvent fresh=lks_current_pwm_event();
-        if (fresh.boundary || fresh.tick>=MOTOR_STAGE_LATEST) {
+    if (service_commutation(now,false)) return;
+    if (step.awaiting) {
+        if (step.discard || !sampler.streaming || !lks_current_stream_ready() ||
+            !lks_current_stream_select(&sampler,sector,requested_sink) ||
+            (requested_duty!=applied_duty && !lks_motor_pwm_duty(requested_duty))) {
+            reject_sample(3u,event.tick);
+            return;
+        }
+        applied_duty=requested_duty;
+        event=lks_current_pwm_event();
+        if (event.boundary || event.tick>=MOTOR_STAGE_LATEST ||
+            motor_clock()-now>=MOTOR_PWM_HALF_PERIOD_TICKS) {
             ++late_arms;
-            reject_sample(4u,fresh.tick);
+            reject_sample(4u,event.tick);
             return;
         }
     }
-#endif
-    bool can_resume=resume_after_update && !pending && sample_usable();
     bool staging=pending;
     apply_boundary();
 #ifdef MOTOR_TIMING_TRACE
@@ -975,32 +796,6 @@ static void service_pwm(void)
     sampler.trigger.pwm_cycle=cycle;
     sampler.pending=true;
     ++accepted_arms;
-    if (!can_resume) return;
-    uint32_t key=LksProtection_EnterCritical();
-    ProtectionSnapshot safety;
-    LksProtection_Read(&safety);
-    if (board_stop_pressed() || !safety.hardware_qualified ||
-        Protection_RequestRun()!=PROTECTION_OK || board_stop_pressed()) {
-        motor_request_stop();
-    } else {
-        resume_after_update=false;
-        if (ready_after_update) {
-            ready_after_update=false;
-            state=bemf.required_edges ? MOTOR_BEMF_TRANSITION : MOTOR_OPEN_LOOP_READY;
-            tracking.consecutive=0;
-            transfer_budget=(bemf.required_edges+1u)*open_interval;
-            startup_phase_at=now;
-        }
-    }
-    LksProtection_ExitCritical(key);
-    /* Equal-priority IRQs cannot interleave with this boundary. */
-    if (tracking_bemf()) {
-        begin_bemf_sector(motor_clock());
-        if (realtime_enabled) lks_step_timer(open_interval/2u+bemf.tolerance_ticks+1u);
-    } else if (bemf.required_edges && automatic_commutation()) {
-        uint32_t remaining=open_due-motor_clock();
-        if (remaining<0x80000000u) lks_step_timer(remaining);
-    }
 }
 
 /** Foreground requests, scheduler and diagnostic_poll are serialized.
@@ -1016,7 +811,7 @@ static bool snapshot(DiagnosticSnapshot *out)
     out->timing_faults=timing_faults;
     out->frame_epoch=frame_epoch;
     out->frame_current=frame_current;
-    out->running=active() && !resume_after_update;
+    out->running=active();
     out->motor_state=(uint8_t)state;
     out->applied_sector=motor_applied_sector;
     bool running_startup=active() && state!=MOTOR_RUN;
@@ -1049,7 +844,7 @@ static bool snapshot(DiagnosticSnapshot *out)
 bool motor_startup_result(bool success)
 {
     uint32_t key=LksProtection_EnterCritical();
-    bool ready=state==MOTOR_STARTUP && !pending && !resume_after_update;
+    bool ready=state==MOTOR_STARTUP && !pending;
     if (ready) {
         ready=success && !board_stop_pressed() && sample_usable() && Protection_Process()==PROTECTION_OK;
         if (ready) state=MOTOR_RUN;
@@ -1083,8 +878,9 @@ static void service_adc(void)
     if (!sample_protection_ok()) return;
     LksCurrentPwmEvent event=lks_current_pwm_event();
     if (!sampler.streaming || !sampler.pending || stream_epoch!=frame_epoch ||
-        sampler.trigger.pwm_cycle!=cycle || sampler.trigger.sector!=sector ||
-        (motor_applied_sector!=UINT8_MAX && sampler.trigger.sector!=motor_applied_sector) ||
+        sampler.trigger.pwm_cycle!=cycle ||
+        (!step.discard && (sampler.trigger.sector!=sector ||
+        (motor_applied_sector!=UINT8_MAX && sampler.trigger.sector!=motor_applied_sector))) ||
         event.boundary || event.tick<0) {
         reject_sample(1u,event.tick);
         return;
@@ -1121,10 +917,9 @@ static void service_adc(void)
         return;
     }
     if (!sample_protection_ok()) return;
-#ifdef COMM01_ENGINE
-    if (step.blank) {
-        /* Old sink, all outputs forced off. Count the conversion but never
-         * publish it. Timeout/flags and the raw current limit still apply. */
+    if (step.discard) {
+        /* The outstanding slot belongs to the old sink. Enforce its limit. */
+        step.discard=false;
         ++adc_received;
         ++step.discarded;
         int32_t delta=current_decode_adc(word,false)-cal->zero_code;
@@ -1133,7 +928,6 @@ static void service_adc(void)
         return;
     }
     step.awaiting=false;
-#endif
     frame=(RawSample){cycle,calibration.version,word,sector,mask,valid ? mask : 0u};
     ++adc_received;
     arm_retry_used=false;
@@ -1172,7 +966,7 @@ static void motor_state_task(void)
     motor_trace_begin(TRACE_STATE);
 #endif
     uint32_t now=motor_clock();
-    if (fixed_sector_expired(now) || alignment_expired(now) || service_open_loop(now,false)) {
+    if (fixed_sector_expired(now) || alignment_expired(now) || service_commutation(now,false)) {
 #ifdef MOTOR_TIMING_TRACE
         motor_trace_end(TRACE_STATE);
 #endif
@@ -1181,15 +975,11 @@ static void motor_state_task(void)
     }
     if (state==MOTOR_STARTUP && now-startup_at>=parameters.start_timeout_ticks)
         stop_with_reason(STOP_STARTUP,now-startup_at);
-    else if (active() && resume_after_update && now-queued_at>=STATE_PERIOD_TICKS)
-        stop_with_reason(STOP_STAGE_TIMEOUT,now-queued_at);
-#ifdef COMM01_ENGINE
-    else if (active() && (step.blank || step.awaiting)) {
-        if (now-step.requested>=3u*MOTOR_PWM_PERIOD_TICKS)
+    else if (active() && step.awaiting) {
+        if (now-step.confirmed>=MOTOR_FRAME_MAX_AGE_TICKS)
             stop_with_reason(STOP_SAMPLING,0u);
     }
-#endif
-    else if (active() && !resume_after_update && !sample_usable())
+    else if (active() && !sample_usable())
         stop_with_reason(STOP_SAMPLING,frame.valid_mask);
 #ifdef MOTOR_TIMING_TRACE
     motor_trace_end(TRACE_STATE);

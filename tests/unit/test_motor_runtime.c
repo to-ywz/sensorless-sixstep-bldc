@@ -12,26 +12,22 @@
 static FakeSysTick clock_regs;
 static bool stop_high=true, complete;
 static LksCurrentPwmEvent event;
-static unsigned stages, breaks, makes, changes;
+static unsigned stages, makes, changes;
 static bool fail_on_make, stop_on_break;
-bool lks_motor_pwm_break(void)
+bool lks_motor_pwm_adjacent(uint8_t from,uint8_t to)
 {
-    assert(continuous && fake.current.moe!=register_only && !sampler.pending);
-    ++breaks;
+    SixstepState a,b;
+    assert(fake.current.moe && from==sector && to==(from+1u)%6u);
+    assert(sixstep_get(from,&a) && sixstep_get(to,&b));
+    assert((a.pwm_phase==b.pwm_phase) != (a.sink_phase==b.sink_phase));
+    assert(a.floating_phase!=b.floating_phase);
     if (stop_on_break) stop_high=false;
-    return true;
-}
-bool lks_motor_pwm_make(uint8_t next,uint16_t duty)
-{
-    assert(step.blank && fake.current.moe!=register_only && !sampler.pending);
-    assert(next==(sector+1u)%6u && sixstep_duty_valid(duty));
+    if (fail_on_make) { fake.current.eif=FAKE_FAIL1; Fake_SetMoe(0); }
+    if (!stop_high || fail_on_make) return false;
     ++makes;
-    if (fail_on_make) {
-        fake.current.eif=FAKE_FAIL1;
-        Fake_SetMoe(0);
-    }
     return true;
 }
+bool lks_motor_pwm_duty(uint16_t duty) { return fake.current.moe && sixstep_duty_valid(duty); }
 FakeAdc fake_adc;
 uint32_t MCPWM0_IE0, MCPWM0_IF0;
 #ifdef MOTOR_TIMING_TRACE
@@ -147,7 +143,7 @@ bool lks_current_stream_ready(void)
 bool lks_current_stream_select(LksCurrentSampler *s,uint8_t sector_id,uint8_t sink)
 {
     SixstepState phases;
-    assert((!s->streaming || step.blank) && !s->pending && sixstep_get(sector_id,&phases));
+    assert((!s->streaming || step.awaiting) && !s->pending && sixstep_get(sector_id,&phases));
     if (s->streaming && s->trigger.phase_mask!=(1u<<sink)) ++changes;
     assert(sink==phases.sink_phase);
     s->trigger.sector=sector_id;
@@ -288,35 +284,33 @@ static void check_open_loop(void)
     fake.current.hardware_qualified=1u;
     assert(motor_request_open_loop(3u,OPEN_MIN_INTERVAL_TICKS));
     assert(!motor_request_sector(2u,100u));
-    assert(!service_open_loop(open_due-1u,true));
+    assert(!service_commutation(open_due-1u,true));
     for (unsigned i=0;i<6u;++i) {
+        open_due=motor_clock();
         uint32_t due=open_due;
-        assert(service_open_loop(due,true));
-        assert(pending && resume_after_update && !fake.current.moe);
-        assert(requested_sector==next[i] && open_due==due+OPEN_MIN_INTERVAL_TICKS);
-        stage_boundary();
-        adc_complete();
-        assert(!fake.current.moe);
+        assert(service_commutation(due,true));
+        assert(!pending && fake.current.moe && open_due==due+OPEN_MIN_INTERVAL_TICKS);
         pwm_boundary();
         assert(fake.current.moe && motor_applied_sector==next[i]);
         adc_complete();
     }
-    assert(service_open_loop(open_due,true) && pending);
+    open_due=motor_clock();
+    assert(service_commutation(open_due,true) && !pending);
     stop_high=false;
     pwm_boundary();
     stop_high=true;
     assert(state==MOTOR_STOP && !pending && !fake.current.moe);
     align_ready();
     assert(motor_request_open_loop(3u,OPEN_MIN_INTERVAL_TICKS));
-    assert(service_open_loop(open_due+MOTOR_PWM_PERIOD_TICKS,false));
+    assert(service_commutation(open_due+MOTOR_PWM_PERIOD_TICKS,false));
     motor_stop_status(&reason,&detail);
     assert(state==MOTOR_STOP && reason==STOP_OPEN_TIMING && !fake.current.moe);
     align_ready();
     assert(motor_request_open_loop(3u,OPEN_MIN_INTERVAL_TICKS));
     open_due=4u;
     startup_at=UINT32_MAX-OPEN_MIN_INTERVAL_TICKS;
-    assert(!service_open_loop(UINT32_MAX,true));
-    assert(service_open_loop(4u,true) && requested_sector==4u);
+    assert(!service_commutation(UINT32_MAX,true));
+    assert(!service_commutation(3u,true));
     motor_request_stop();
     assert(!pending && !fake.current.moe);
     calibration.version=0u;
@@ -332,8 +326,7 @@ static void check_open_loop_on_clock(void)
     const MotorParameters align_limits={1u,300u,200u,192000u};
     static const uint8_t expected[]={4u,5u,0u,1u,2u,3u};
     uint32_t elapsed=0u, next_t0=period-period/2u, next_adc=period;
-    uint32_t next_poll=STATE_PERIOD_TICKS, observed=0u, queued=0u, energized=0u;
-    uint32_t queued_at_elapsed=0u, applied_at_elapsed=0u;
+    uint32_t next_poll=STATE_PERIOD_TICKS, observed=0u;
     uint32_t reason,detail;
     assert(motor_configure(&limits));
     calibration.version=1u;
@@ -354,40 +347,24 @@ static void check_open_loop_on_clock(void)
         clock_regs.VAL=(clock_regs.VAL-(next-elapsed))&0xffffffu;
         elapsed=next;
         assert(motor_clock()-epoch==elapsed);
-
+        if (observed<6u && elapsed>=(observed+1u)*interval) {
+            motor_commutation_timer();
+            assert(motor_applied_sector==expected[observed] && fake.current.moe);
+            assert(step.confirmed-step.due<period && fake.enable_calls==base_enables+1u);
+            ++observed;
+        }
         if (elapsed==next_t0) {
-            bool was_pending=pending;
-            uint8_t previous_sector=motor_applied_sector;
             assert(state==MOTOR_OPEN_LOOP);
             event=(LksCurrentPwmEvent){.tick=(400-MOTOR_PWM_HALF_PERIOD_TICKS),.boundary=true};
             motor_pwm_irq();
             next_t0+=period;
-            if (!was_pending && pending) {
-                assert(queued<6u && requested_sector==expected[queued]);
-                uint32_t deadline=(queued+1u)*interval;
-                assert(elapsed>=deadline && elapsed-deadline<period);
-                assert(!fake.current.moe);
-                queued_at_elapsed=elapsed;
-                ++queued;
-            }
-            if (motor_applied_sector!=previous_sector) {
-                assert(observed<queued && motor_applied_sector==expected[observed]);
-                assert(elapsed-queued_at_elapsed==period && !fake.current.moe);
-                applied_at_elapsed=elapsed;
-                ++observed;
-            }
-            if (fake.enable_calls>base_enables+1u+energized) {
-                assert(energized<observed && fake.current.moe);
-                assert(elapsed-applied_at_elapsed==2u*period);
-                ++energized;
-            }
         }
         if (elapsed==next_adc) {
             if (fake_adc.IE) {
                 event=(LksCurrentPwmEvent){.tick=20};
                 complete=true;
                 motor_adc_irq();
-                assert(fake_adc.IE && frame_current && frame.sector==motor_applied_sector);
+                assert(fake_adc.IE && (step.awaiting || (frame_current && frame.sector==motor_applied_sector)));
             }
             next_adc+=period;
         }
@@ -397,17 +374,17 @@ static void check_open_loop_on_clock(void)
         }
         if (elapsed<limits.start_timeout_ticks) assert(state==MOTOR_OPEN_LOOP);
     }
-    assert(queued==6u && observed==6u && energized==6u);
+    assert(observed==6u);
     assert(task_states[0].calls-calls_before==limits.start_timeout_ticks/STATE_PERIOD_TICKS);
     assert(task_states[0].overruns==overruns_before);
     motor_stop_status(&reason,&detail);
     assert(state==MOTOR_STOP && reason==STOP_STARTUP && detail==limits.start_timeout_ticks);
-    assert(!fake.current.moe && !pending && !resume_after_update && !fake_adc.IE && !MCPWM0_IE0);
+    assert(!fake.current.moe && !pending && !fake_adc.IE && !MCPWM0_IE0);
     unsigned stage_count=stages;
     pwm_boundary();
     motor_adc_irq();
     motor_runtime_poll();
-    assert(stages==stage_count && fake.enable_calls==base_enables+7u && !fake.current.moe);
+    assert(stages==stage_count && fake.enable_calls==base_enables+1u && !fake.current.moe);
     calibration.version=0u;
     assert(motor_configure(&align_limits));
     puts("M4 common clock: six deadlines, handoffs and periodic timeout PASS");
@@ -416,6 +393,7 @@ static void check_open_loop_on_clock(void)
 /** Advance one complete carrier period through the real runtime entry points. */
 static void auto_cycle(void)
 {
+    if (automatic_commutation() || state==MOTOR_AUTO_ALIGN) motor_commutation_timer();
     pwm_boundary();
     motor_runtime_poll();
     if (fake_adc.IE) adc_complete();
@@ -516,7 +494,7 @@ static void check_auto_start(void)
         if (state==MOTOR_AUTO_OPEN) saw_open=true;
         if (state==MOTOR_RAMP_UP) saw_ramp=true;
         if (state==MOTOR_OPEN_LOOP_READY) {
-            assert(fake.current.moe || resume_after_update);
+            assert(fake.current.moe);
             assert(open_interval==500000u);
             snapshot(&view);
             assert(view.command_centihz==1600 && view.sector_interval_ticks==500000u);
@@ -553,8 +531,7 @@ static void check_auto_start(void)
     stop_high=true;
     assert(state==MOTOR_STOP && !fake.current.moe && !pending);
     const MotorBemfSettings settings={1000u,50000u,3u,true};
-    for (unsigned mode=0;mode<3u;++mode) {
-        continuous=mode!=0u;
+    for (unsigned mode=1;mode<3u;++mode) {
         MotorParameters takeover_limits=limits;
         takeover_limits.start_timeout_ticks=9600000u;
         assert(motor_configure(&takeover_limits));
@@ -570,7 +547,7 @@ static void check_auto_start(void)
             if (tracking_bemf() && tracking.accepted && motor_clock()-open_due<0x80000000u)
                 motor_commutation_timer();
             auto_cycle();
-            if (!tracking_bemf() || pending || resume_after_update || step.queued) continue;
+            if (!tracking_bemf() || pending) continue;
             uint32_t now=motor_clock();
             if (tracking.accepted || now-tracking.applied<open_interval/2u || (mode!=2u && edges>=4u)) continue;
             SixstepState expected;
@@ -580,6 +557,12 @@ static void check_auto_start(void)
             assert(!motor_bemf_edge(expected.floating_phase,!tracking.rising,now));
             assert(motor_bemf_edge(expected.floating_phase,tracking.rising,now));
             assert(!motor_bemf_edge(expected.floating_phase,tracking.rising,now));
+            if (state==MOTOR_CLOSED_LOOP) {
+                assert(open_due==now+tracking.interval/2u && step_delay==tracking.interval/2u);
+                uint32_t count=step.count;
+                motor_commutation_timer();
+                assert(count==step.count);
+            }
             ++edges;
             if (edges==3u) {
                 assert(state==MOTOR_CLOSED_LOOP && motor_speed_rpm()>0u);
@@ -596,7 +579,6 @@ static void check_auto_start(void)
         assert(!fake.current.moe && !motor_bemf_edge(0u,true,motor_clock()));
         assert(motor_configure_bemf(NULL));
     }
-    continuous=false;
     MotorBemfSettings bad=settings;
     bad.required_edges=1;
     assert(!motor_configure_bemf(&bad));
@@ -762,88 +744,65 @@ static void check_steps(void)
     const MotorParameters limits={1u,300u,200u,20u*OPEN_MIN_INTERVAL_TICKS};
     calibration.version=1u;
     assert(motor_configure(&limits));
-    continuous=true;
-    for (unsigned scenario=0;scenario<7u;++scenario) {
+    for (unsigned scenario=0;scenario<5u;++scenario) {
         align_ready();
-        assert(motor_request_open_loop(3u,OPEN_MIN_INTERVAL_TICKS+scenario*MOTOR_PWM_PERIOD_TICKS));
+        assert(motor_request_open_loop(3u,OPEN_MIN_INTERVAL_TICKS));
         unsigned configs=stream_configurations, enables=fake.enable_calls;
-        unsigned before=makes, off=breaks, writes=changes, discarded=step.discarded;
+        unsigned before=makes, writes=changes, discarded=step.discarded;
         for (unsigned n=0;n<(scenario ? 1u : 12u);++n) {
             uint8_t old=sector;
             pwm_boundary();
             assert(sampler.pending);
-            open_due=motor_clock(); /* timer while the old conversion is in flight */
-            motor_commutation_timer();
-            motor_commutation_timer();
-            assert(step.queued && !step.blank && sector==old);
+            open_due=motor_clock()-37u;
             if (scenario==1u) { motor_request_stop(); break; }
-            adc_complete();
-            assert(frame.sector==old && frame_current);
-            if (scenario==6u) {
-                stale_conversion=true;
-                pwm_boundary();
-                stale_conversion=false;
-                assert(makes==before && breaks==off && !frame_current);
-                break;
-            }
             stop_on_break=scenario==2u;
-            pwm_boundary();
+            fail_on_make=scenario==4u;
+            motor_commutation_timer();
+            motor_commutation_timer();
+            stop_on_break=fail_on_make=false;
             stop_high=true;
-            stop_on_break=false;
-            if (scenario==2u) break;
-            assert(step.blank && !frame_current && motor_applied_sector==UINT8_MAX);
+            if (scenario==2u || scenario==4u) break;
+            assert(step.awaiting && step.discard && sector==(old+1u)%6u);
+            assert(step.confirmed-step.due==37u && sampler.trigger.sector==old);
+            if (scenario==3u) { motor_request_stop(); break; }
             adc_complete();
             assert(!frame_current && step.discarded==discarded+n+1u);
-            if (scenario==3u) { motor_request_stop(); break; }
-            fail_on_make=scenario==5u;
             pwm_boundary();
-            fail_on_make=false;
-            if (scenario==5u) break;
-            assert(step.awaiting && sector==(old+1u)%6u && !step.queued);
-            assert(step.confirmed-step.off>=48u && step.confirmed-step.requested<3u*MOTOR_PWM_PERIOD_TICKS);
-            if (scenario==4u) { motor_request_stop(); break; }
             adc_complete();
             assert(frame_current && frame.sector==sector && sample_usable());
             assert(configs==stream_configurations && fake.enable_calls==enables);
         }
         if (!scenario) {
-            assert(makes-before==12u && breaks-off==12u && changes-writes==6u);
+            assert(makes-before==12u && changes-writes==6u);
             motor_request_stop();
         }
         motor_commutation_timer();
         motor_pwm_irq();
-        assert(!step.queued && !fake.current.moe && fake.enable_calls==enables);
-        if (scenario==5u) {
+        assert(!fake.current.moe && fake.enable_calls==enables);
+        if (scenario==4u) {
             assert(state==MOTOR_FAULT && Protection_GetState()==FAULT_LATCHED);
             fake.current.eif=0u;
             assert(motor_request_clear());
             motor_request_stop();
         } else assert(state==MOTOR_STOP);
     }
-    calibration.version=0u;
-    register_only=true;
-    step.count=0u;
-    /* Put the first register-only deadline just across the uint32 wrap. */
-    uint32_t target=UINT32_MAX-OPEN_MIN_INTERVAL_TICKS/2u;
+    /* Place the timer deadline just before wrap, service it just after. */
+    uint32_t target=UINT32_MAX-2u*MOTOR_PWM_PERIOD_TICKS;
     while (motor_clock()!=target) {
         uint32_t left=target-motor_clock();
         clock_regs.VAL=(clock_regs.VAL-(left>0xffffffu ? 0xffffffu : left))&0xffffffu;
     }
-    assert(motor_request_clear());
-    unsigned initial=step.count, calls=fake.enable_calls;
-    for (unsigned i=0;i<15u*OPEN_MIN_INTERVAL_TICKS/MOTOR_PWM_PERIOD_TICKS && realtime_enabled;++i) {
-        pwm_boundary();
-        if (!realtime_enabled) break;
-        adc_complete();
-        assert(!fake.current.moe && motor_applied_sector==UINT8_MAX);
-        if (dry_started && motor_clock()-dry_due<0x80000000u) motor_commutation_timer();
+    align_ready();
+    assert(motor_request_open_loop(3u,OPEN_MIN_INTERVAL_TICKS));
+    open_due=UINT32_MAX-1u;
+    while (motor_clock()>target) {
         clock_regs.VAL=(clock_regs.VAL-1u)&0xffffffu;
     }
-    assert(state==MOTOR_STOP && dry_cancelled && calls==fake.enable_calls);
-    assert(step.count==initial+12u && !step_delay && motor_clock()<target);
-    puts("COMM01 disarmed 12 maps across uint32 wrap, no enable, final STOP PASS");
-    register_only=continuous=false;
-    puts("COMM01 12 steps, 6 sink changes, 12 blank samples, TIMER/ADC, STOP/FAIL PASS");
+    motor_commutation_timer();
+    assert(step.confirmed==0u && step.due==UINT32_MAX-1u && sector==4u);
+    motor_request_stop();
+    calibration.version=0u;
+    puts("Adjacent TIMER1 12 steps, 6 sink changes, 12 discarded, 37 ticks injected, STOP/FAIL PASS");
 }
 
 int main(void)
@@ -926,21 +885,11 @@ int main(void)
     assert(motor_request_start() && state==MOTOR_STARTUP && fake.current.moe);
     assert(!motor_configure(&limits) && !motor_request_sector(1u,301u));
     assert(motor_startup_result(true) && state==MOTOR_RUN);
-    assert(motor_request_sector(1u,150u) && !fake.current.moe);
-    assert(snapshot(&observed) && !observed.frame_current && !observed.startup_current_valid);
-    stage_boundary();
-    adc_complete();
-    snapshot(&observed);
-    assert(!observed.running && observed.frame.sector==1u && observed.frame_current);
-    pwm_boundary();
-    assert(fake.current.moe && fake.enable_calls==2u);
-    adc_complete();
-    assert(motor_request_sector(2u,150u) && !fake.current.moe);
-    stage_boundary();
-    adc_complete();
+    assert(!motor_request_sector(1u,150u) && fake.current.moe);
+    assert(snapshot(&observed) && observed.running && observed.frame_current);
     stop_high=false;
     pwm_boundary();
-    assert(state==MOTOR_STOP && !fake.current.moe && fake.enable_calls==2u);
+    assert(state==MOTOR_STOP && !fake.current.moe && fake.enable_calls==1u);
     snapshot(&observed);
     assert(!observed.frame_current && !observed.running);
     assert(!motor_request_clear());
@@ -960,7 +909,7 @@ int main(void)
     stage_boundary();
     invalid_sample=true;
     adc_complete();
-    assert(!motor_request_start() && fake.enable_calls==2u);
+    assert(!motor_request_start() && fake.enable_calls==1u);
     invalid_sample=false;
     pwm_boundary();
     assert(sampler.pending && fake_adc.IE!=0u);
