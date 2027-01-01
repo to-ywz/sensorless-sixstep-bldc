@@ -12,5 +12,6 @@
 | V06 | [相邻换相 Mock](../../tests/reports/Adjacent/host16.log) 和 [寄存器 Mock](../../tests/reports/Adjacent/io.log) 覆盖相邻映射和中途 STOP/FAIL | 37 ticks 为注入值，不能作实际引脚延迟 |
 | V07 | [V0.3-A](../../tests/reports/V03-A/review.md) 斜坡、标定接口、接管回退离线验证，三个镜像构建通过 | 实际启动获准、成功出波或电机已转 |
 | V08 | [历史 CBC 隔离记录](../../tests/test_cases/V02-PLAN-000-workplan.md) 仅复用对应配置中的截断和锁存行为 | R69 前端可作可靠逐波调节或严重过流保护 |
+| V09 | [LogicOnly 收尾](../../tests/reports/V03-A-Logic/review.md) 16 kHz 未标定原码启动、故障退出及双版接管 Mock，双频主机回归，两个 16 kHz 构建通过 | 无实物隔离证明、带电采样或六路波形，不能上电 |
 
 尚未实测的首转相关项目见 [交接](HANDOFF.md)。后续更新写明证据路径、硬件状态、固件基线与适用范围。

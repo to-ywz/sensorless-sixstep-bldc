@@ -1,4 +1,7 @@
 #include "protection_test_assert.h"
+#ifdef TEST_LOGIC_STAND
+#include "board_trial.h"
+#endif
 #include <string.h>
 #include "protection_fake_platform.h"
 
@@ -73,6 +76,10 @@ void LksProtection_ReadLocked(ProtectionSnapshot *out)
     CHECK(out!=0 && fake.primask==1u && fake.depth>=1u);
     ++fake.read_calls;
     *out=fake.current;
+#ifdef TEST_LOGIC_STAND
+    out->hardware_qualified=board_trial_live(board_trial());
+    if (out->moe && !out->hardware_qualified) out->config_valid=0u;
+#endif
 }
 ProtectionResult LksProtection_SetMoe(uint32_t enable)
 {

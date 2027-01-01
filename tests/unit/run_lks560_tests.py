@@ -57,6 +57,8 @@ cases.append(('motor-release', ['tests/unit/lks560_fakes', board, platform, mode
 diagnostic = 'firmware/application/diagnostic'
 cases.append(('motor-trace', cases[-1][1], cases[-1][2]+
               [diagnostic+'/diagnostic.c', diagnostic+'/protocol_text.c']))
+if not args.pwm10k:
+    cases.append(('motor-logic', cases[-1][1], ['tests/unit/test_logic_start.c']+cases[-1][2][1:]))
 diagnostic_sources = [platform+'/lks_uart.c'] + [
     diagnostic+'/'+name for name in ('diagnostic.c', 'protocol_justfloat.c', 'protocol_text.c')]
 cases += [
@@ -74,6 +76,8 @@ with tempfile.TemporaryDirectory(prefix='lks560-tests-') as temp:
         if args.outputs_only and name not in ('table', 'bench', 'lks560'):
             continue
         defines = ['-DBENCH_DEBUG_UART'] if name.startswith('uart') else []
+        if name == 'motor-logic':
+            defines += ['-DV03_LOGIC_ONLY', '-DTEST_MOTOR_IRQ', '-DTEST_LOGIC_STAND']
         if name == 'motor-trace':
             defines.append('-DMOTOR_TIMING_TRACE')
         if name in ('motor-release', 'motor-trace'):
@@ -89,7 +93,10 @@ with tempfile.TemporaryDirectory(prefix='lks560-tests-') as temp:
         subprocess.run([args.cc, '-std=c99', '-Wall', '-Wextra', '-Werror']+defines+
                        ['-I'+str(root/p) for p in includes]+
                        [str(root/p) for p in sources]+['-o', exe], check=True)
-        if name == 'protection':
+        if name == 'motor-logic':
+            for scenario in ('hold','stop','fail','loss','cutoff','saturated','late','missing'):
+                subprocess.run([exe,scenario], check=True, timeout=10)
+        elif name == 'protection':
             scenarios = subprocess.check_output([exe, '--list'], text=True, timeout=10).splitlines()
             if not scenarios or len(set(scenarios)) != len(scenarios):
                 raise RuntimeError('Empty or duplicate Protection Manager scenarios')

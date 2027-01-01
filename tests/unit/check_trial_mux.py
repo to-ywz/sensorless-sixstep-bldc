@@ -28,6 +28,10 @@ fixture = r"""
 #define MCPWM0_IO01_CH0_SCTRLN_BIT 16
 typedef struct {unsigned F7654,FBA98;} Pads;
 static Pads pads,*GPIO1=&pads;
+#define ADC_TRIG_MCPWM0_T0 1u
+static struct { unsigned TRIG; } adc;
+#define ADC0 (&adc)
+static unsigned MCPWM0_TMR0;
 static unsigned MCPWM0_DTH00=48,MCPWM0_DTH01=48,MCPWM0_TH0=1500;
 static unsigned MCPWM0_TH00=65386,MCPWM0_TH10=65386,MCPWM0_TH20=65386;
 static unsigned MCPWM0_TH01=150,MCPWM0_TH11=150,MCPWM0_TH21=150;
@@ -39,7 +43,8 @@ static bool ok(void){return true;}
 #else
 #define LOGIC false
 #endif
-static BoardTrial b={{1,{{0,1000},{0,1000},{0,1000}}},1,48000,200,100,LOGIC,ok,ok};
+static BoardTrial b={.evidence_id=1,.max_ticks=48000,.max_permille=100,
+    .logic_only=LOGIC,.interlock_ok=ok,.cutoff_armed=ok};
 const BoardTrial *board_trial(void){return &b;}
 void LksProtection_ReadLocked(ProtectionSnapshot *s){
  *s=(ProtectionSnapshot){.hardware_qualified=board_trial_live(&b),.config_valid=1,
@@ -54,7 +59,14 @@ static void board_pwm_inputs_off(void){pads=(Pads){0};}
 #define __DSB() do {if(scenario==3 && (MCPWM0_FAIL012&64)) MCPWM0_EIF=32;} while(0)
 """ + body + r"""
 int main(void){
- for(scenario=0;scenario<6;scenario++){
+ assert(board_trial_live(&b)==LOGIC);
+ if (!LOGIC) {
+    b.measured=(CurrentCalibration){1,{{0,1000},{0,1000},{0,1000}}};
+    b.max_ma=200;
+ }
+ for(scenario=0;scenario<8;scenario++){
+    adc.TRIG=scenario==6?0u:ADC_TRIG_MCPWM0_T0;
+    MCPWM0_TMR0=scenario==7?1u:0u;
     b.logic_only=scenario==1?!LOGIC:LOGIC;
     MCPWM0_DTH00=scenario==4?47:48;
     MCPWM0_TH11=scenario==5?151:150;
@@ -65,7 +77,7 @@ int main(void){
     else assert(!pads.F7654 && !pads.FBA98 && !(MCPWM0_FAIL012&64));
     if(scenario==3)assert(MCPWM0_EIF==32);
  }
- puts("PASS mux: approved mock, wrong scope, STOP, FAIL rollback, dead time, threshold mismatch");
+ puts("PASS mux: approved mock, wrong scope, STOP, FAIL rollback, dead time, threshold mismatch, trigger and center");
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

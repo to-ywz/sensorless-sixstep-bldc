@@ -149,6 +149,7 @@ static bool output_ready(void)
     if (!s.hardware_qualified || !s.config_valid || s.blockers || s.moe || s.eif ||
         !s.raw_valid || s.raw || board_stop_pressed() || (s.fail012 & 0xc78u)!=0x420u ||
         (s.tclk & 0x47u)!=0x44u || MCPWM0_TH0!=MOTOR_PWM_HALF_PERIOD_TICKS ||
+        MCPWM0_TMR0!=0u || ADC0->TRIG!=ADC_TRIG_MCPWM0_T0 ||
         MCPWM0_DTH00!=48u || MCPWM0_DTH01!=48u) return false;
     unsigned high=0u,low=0u;
     uint32_t map=MCPWM0_IO01 | ((MCPWM0_IO23 & 255u)<<16);

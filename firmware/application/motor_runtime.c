@@ -250,14 +250,23 @@ static bool sample_usable(void)
     if (!frame_current || motor_clock()-sample_at>=MOTOR_FRAME_MAX_AGE_TICKS ||
         frame.sector!=sector || !sixstep_get(sector,&phases)) return false;
     uint8_t sink=phases.sink_phase;
+#ifdef V03_LOGIC_ONLY
+    /* A usable raw slot is never a calibrated current measurement. */
+    return frame.raw_mask==(1u<<sink) && motor_applied_sector==sector;
+#else
     int32_t delta=current_decode_adc(frame.word,false)-calibration.phase[sink].zero_code;
     int32_t limit=code_limit[sink];
     return frame.calibration_version==calibration.version &&
         frame.valid_mask==(1u<<sink) && delta>=-limit && delta<=limit;
+#endif
 }
 
 bool motor_load_calibration(const CurrentCalibration *measured)
 {
+#ifdef V03_LOGIC_ONLY
+    (void)measured;
+    return false;
+#else
     if (state!=MOTOR_STOP || realtime_enabled || pending || !measured ||
         !measured->version || measured->version<=calibration.version) return false;
     for (unsigned i=0;i<CURRENT_PHASES;i++) {
@@ -270,13 +279,19 @@ bool motor_load_calibration(const CurrentCalibration *measured)
     ++frame_epoch;
     parameters.max_current_ma=0u; /* require fresh LIMITS and recomputation */
     return true;
+#endif
 }
 
 bool motor_configure(const MotorParameters *next)
 {
     if (!next || (state!=MOTOR_STOP && state!=MOTOR_IDLE) || pending ||
         !next->pole_pairs || !sixstep_duty_valid(next->max_duty_permille) ||
-        !next->max_duty_permille || !next->max_current_ma ||
+        !next->max_duty_permille ||
+#ifdef V03_LOGIC_ONLY
+        next->max_current_ma!=0u ||
+#else
+        !next->max_current_ma ||
+#endif
         !next->start_timeout_ticks || next->start_timeout_ticks>=0x80000000u) return false;
     /* Calibration is immutable during a run. Round down, including negative slopes. */
     for (unsigned i=0;i<CURRENT_PHASES;++i) {
@@ -315,7 +330,9 @@ void motor_request_stop(void)
     frame_current=false;
     ++frame_epoch;
     Cbc_Stop(&cbc);
-    state=result==PROTECTION_OK && state!=MOTOR_FAULT ? MOTOR_STOP : MOTOR_FAULT;
+    /* Process may have latched and removed MOE before this second read. */
+    state=result==PROTECTION_OK && state!=MOTOR_FAULT &&
+        Protection_GetState()!=FAULT_LATCHED ? MOTOR_STOP : MOTOR_FAULT;
     if (state==MOTOR_FAULT) Cbc_Latch(&cbc);
     LksProtection_ExitCritical(key);
 }
@@ -370,11 +387,11 @@ static bool request_start(MotorState next_state, uint8_t expected_sector, uint32
     LksProtection_Read(&safety);
     bool ready=state==MOTOR_IDLE && !pending && !board_stop_pressed() &&
                safety.hardware_qualified && applied_duty && applied_duty<=parameters.max_duty_permille &&
-               parameters.start_timeout_ticks && parameters.max_current_ma && calibration.version && sample_usable();
+               parameters.start_timeout_ticks && sample_usable();
     if ((next_state==MOTOR_FIXED_SECTOR || next_state==MOTOR_ALIGN ||
          next_state==MOTOR_AUTO_ALIGN || next_state==MOTOR_OPEN_LOOP) &&
         (expected_sector>=6u || expected_sector!=motor_applied_sector ||
-         !calibration.version || frame.calibration_version!=calibration.version)) {
+         frame.calibration_version!=calibration.version)) {
         ready=false;
     }
     if ((next_state==MOTOR_ALIGN || next_state==MOTOR_AUTO_ALIGN) &&
@@ -385,18 +402,22 @@ static bool request_start(MotorState next_state, uint8_t expected_sector, uint32
         (interval<OPEN_MIN_INTERVAL_TICKS || interval>=parameters.start_timeout_ticks ||
          parameters.start_timeout_ticks-interval<=STATE_PERIOD_TICKS)) ready=false;
     const BoardTrial *trial=board_trial();
-    if (!board_trial_live(trial) || trial->measured.version!=calibration.version ||
+    if (!board_trial_live(trial) ||
         parameters.max_duty_permille>trial->max_permille ||
-        parameters.max_current_ma>trial->max_ma || parameters.start_timeout_ticks>trial->max_ticks)
+        parameters.start_timeout_ticks>trial->max_ticks) ready=false;
+#ifdef V03_LOGIC_ONLY
+    if ((next_state!=MOTOR_AUTO_ALIGN && next_state!=MOTOR_OPEN_LOOP) ||
+        bemf.required_edges || parameters.max_current_ma || calibration.version) ready=false;
+#else
+    if (!calibration.version || !parameters.max_current_ma || !trial ||
+        trial->measured.version!=calibration.version || parameters.max_current_ma>trial->max_ma)
         ready=false;
     for (unsigned i=0;ready && i<CURRENT_PHASES;i++) {
         if (trial->measured.phase[i].zero_code!=calibration.phase[i].zero_code ||
             trial->measured.phase[i].microamps_per_code!=calibration.phase[i].microamps_per_code ||
             !code_limit[i]) ready=false;
     }
-    if (ready && trial->logic_only &&
-        ((next_state!=MOTOR_AUTO_ALIGN && next_state!=MOTOR_OPEN_LOOP) || bemf.required_edges))
-        ready=false;
+#endif
     if (ready) {
         uint32_t started_at=motor_clock();
         ready=Protection_RequestRun()==PROTECTION_OK && Cbc_Run(&cbc,true);
@@ -952,10 +973,16 @@ static void service_adc(void)
         return;
     }
     unsigned phase=mask==1u ? 0u : (mask==2u ? 1u : 2u);
-    const CurrentPhaseCalibration *cal=&calibration.phase[phase];
     uint16_t raw=word>>4;
+#ifdef V03_LOGIC_ONLY
+    (void)phase;
+    bool valid=false;
+    bool raw_ok=raw!=2048u && raw!=2047u;
+#else
+    const CurrentPhaseCalibration *cal=&calibration.phase[phase];
     bool valid=calibration.version && raw!=2048u && raw!=2047u && cal->microamps_per_code &&
         cal->zero_code>=-2048 && cal->zero_code<=2047;
+#endif
     event=lks_current_pwm_event();
     if (event.boundary || event.tick<0 || motor_clock()-armed_at>=MOTOR_PWM_COUNT_SPAN_TICKS) {
         reject_sample(1u,event.tick);
@@ -967,16 +994,24 @@ static void service_adc(void)
         step.discard=false;
         ++adc_received;
         ++step.discarded;
+#ifdef V03_LOGIC_ONLY
+        if (!raw_ok) stop_with_reason(STOP_SAMPLING,mask);
+#else
         int32_t delta=current_decode_adc(word,false)-cal->zero_code;
         if (active() && (!valid || delta>code_limit[phase] || delta<-(int32_t)code_limit[phase]))
             stop_with_reason(STOP_SAMPLING,mask);
+#endif
         return;
     }
     step.awaiting=false;
     frame=(RawSample){cycle,calibration.version,word,sector,mask,valid ? mask : 0u};
     ++adc_received;
     arm_retry_used=false;
+#ifdef V03_LOGIC_ONLY
+    frame_current=raw_ok;
+#else
     frame_current=frame.valid_mask!=0u;
+#endif
     if (frame_current) sample_at=armed_at;
     if (active() && !pending && !sample_usable()) stop_with_reason(STOP_SAMPLING,frame.valid_mask);
 #ifdef MOTOR_TIMING_TRACE
@@ -1001,24 +1036,24 @@ void motor_adc_irq(void)
 
 /** 1 ms foreground command, consumed at T0. The initial dwell blends
  * alignment into the starting voltage before the first forced step. */
-static void voltage_command(uint32_t now)
+static uint16_t voltage_command(MotorState phase,uint32_t now)
 {
-    if (!startup_ramp.align_rise_ms) return;
+    if (!startup_ramp.align_rise_ms) return 0u;
     uint32_t age=now-startup_at;
     uint16_t next;
-    if (state==MOTOR_AUTO_ALIGN) {
+    if (phase==MOTOR_AUTO_ALIGN) {
         next=startup_voltage(100u,align_profile.duty_permille,
             age/STARTUP_TICKS_PER_MS,startup_ramp.align_rise_ms);
-    } else if (state==MOTOR_AUTO_OPEN || state==MOTOR_RAMP_UP) {
+    } else if (phase==MOTOR_AUTO_OPEN || phase==MOTOR_RAMP_UP) {
         uint32_t ramp_age=now-ramp_at;
         if (ramp_age>=0x80000000u)
             next=startup_voltage(align_profile.duty_permille,startup_ramp.initial_duty,
                 (age-align_total)/STARTUP_TICKS_PER_MS,(uint16_t)initial_ms);
         else next=startup_voltage(startup_ramp.initial_duty,startup_ramp.target_duty,
             ramp_age/STARTUP_TICKS_PER_MS,startup_ramp.ramp_ms);
-    } else return;
+    } else return 0u;
     if (next>parameters.max_duty_permille) next=parameters.max_duty_permille;
-    requested_duty=next;
+    return next;
 }
 
 /** Check protection and startup supervision every nominal millisecond. */
@@ -1028,6 +1063,13 @@ static void motor_state_task(void)
         stop_with_reason(STOP_PROTECTION,0u);
         return;
     }
+    /* Foreground owns profiles and launch times. Drop a stale calculation
+     * if a motor IRQ changed state or committed a new sector. */
+    MotorState phase=state;
+    uint32_t epoch=frame_epoch;
+    __DMB();
+    uint16_t command=voltage_command(phase,motor_clock());
+    __DMB();
     uint32_t key=LksProtection_EnterCritical();
 #ifdef MOTOR_TIMING_TRACE
     motor_trace_begin(TRACE_STATE);
@@ -1040,7 +1082,7 @@ static void motor_state_task(void)
         LksProtection_ExitCritical(key);
         return;
     }
-    voltage_command(now);
+    if (command && phase==state && epoch==frame_epoch) requested_duty=command;
     if (state==MOTOR_STARTUP && now-startup_at>=parameters.start_timeout_ticks)
         stop_with_reason(STOP_STARTUP,now-startup_at);
     else if (active() && step.awaiting) {
@@ -1122,8 +1164,10 @@ void motor_runtime_init(const MotorBemfSettings *boot_bemf)
     if (state==MOTOR_IDLE && !motor_configure_bemf(boot_bemf)) motor_request_stop();
     if (state==MOTOR_IDLE && board_trial()) {
         motor_request_stop();
+#ifndef V03_LOGIC_ONLY
         if (state==MOTOR_STOP && !motor_load_calibration(&board_trial()->measured))
             stop_reason=STOP_SAMPLING;
+#endif
     }
     if (state==MOTOR_IDLE && !start_sampling()) motor_request_stop();
     lks_uart_init();

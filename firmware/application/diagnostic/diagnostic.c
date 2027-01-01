@@ -255,7 +255,11 @@ static void command(void)
         reply("FIXED sector | ALIGN | ALIGNCFG sector duty_permille hold_ms\r\n");
         reply("OPEN sector interval_ms\r\n");
         reply("AUTOSTART | RAMP initial_hz target_hz ramp_ms [initial_duty target_duty rise_ms]\r\n");
+#ifdef V03_LOGIC_ONLY
+        reply("LOGIC ONLY: LIMITS pole_pairs duty_permille 0 timeout_ms\r\n");
+#else
         reply("LIMITS pole_pairs duty_permille current_mA timeout_ms\r\n");
+#endif
 #endif
         break;
     case DIAG_VERSION:

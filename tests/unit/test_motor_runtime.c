@@ -14,7 +14,8 @@ static bool mock_ok(void) { return mock_gate; }
 static BoardTrial fixture={
     {1u,{{0,1000},{0,1000},{0,1000}}},1u,20000000u,200u,300u,false,mock_ok,mock_ok
 };
-const BoardTrial *board_trial(void) { return &fixture; }
+static bool no_record;
+const BoardTrial *board_trial(void) { return no_record ? NULL : &fixture; }
 static FakeSysTick clock_regs;
 static bool stop_high=true, complete;
 static LksCurrentPwmEvent event;
@@ -62,7 +63,7 @@ void board_stop_init(void) {}
 void board_init_safe(void) {}
 void lks_uart_init(void) {}
 void lks_uart_service(void) {}
-#ifdef MOTOR_TIMING_TRACE
+#if defined(MOTOR_TIMING_TRACE) || defined(TEST_LOGIC_STAND)
 static char reply_bytes[256];
 static size_t reply_length;
 static const char *request_bytes;

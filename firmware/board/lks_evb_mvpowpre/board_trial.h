@@ -9,7 +9,9 @@ typedef struct {
     uint32_t evidence_id, max_ticks, max_ma;
     uint16_t max_permille;
     bool logic_only;
-    /* Bounded live predicates. No waiting, allocation or output writes. */
+    /* LogicOnly: interlock must prove bus absent AND driver and motor isolated.
+     * Power: approved fast trip coverage. Both require independent timeout.
+     * Bounded live predicates. No waiting, allocation or output writes. */
     bool (*interlock_ok)(void);
     bool (*cutoff_armed)(void);
 } BoardTrial;
@@ -17,12 +19,12 @@ const BoardTrial *board_trial(void);
 static inline bool board_trial_live(const BoardTrial *b)
 {
 #ifdef V03_LOGIC_ONLY
-    const bool isolated=true;
+    if (!b || !b->logic_only) return false;
 #else
-    const bool isolated=false;
+    if (!b || b->logic_only || !b->measured.version || !b->max_ma) return false;
 #endif
-    return b && b->logic_only==isolated && b->evidence_id && b->measured.version &&
-        b->max_ticks && b->max_ticks<0x80000000u && b->max_ma &&
+    return b->evidence_id &&
+        b->max_ticks && b->max_ticks<0x80000000u &&
         b->max_permille>=100u && b->max_permille<=500u &&
         b->interlock_ok && b->cutoff_armed && b->interlock_ok() && b->cutoff_armed();
 }
