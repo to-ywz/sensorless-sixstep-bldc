@@ -6,6 +6,9 @@
 #define MOTOR_RUNTIME_H
 #include <stdint.h>
 #include <stdbool.h>
+#include "../motor/current/current_sample.h"
+/** STOP only. Measured signed scale sets direction. Reload LIMITS before IDLE. */
+bool motor_load_calibration(const CurrentCalibration *measured);
 /** Diagnostic counts since boot. Boundaries are serviced T0 flags, not hardware pulses. */
 typedef struct {
     uint32_t boundaries, expired, armed, late, completed, min_margin, ticks;

@@ -60,15 +60,20 @@ def check(root):
         'LksProtection_ReadLocked(s);LksProtection_ExitCritical(key);')
     read = function(source, 'LksProtection_ReadLocked')
     assert 'EnterCritical' not in read and 'ExitCritical' not in read
-    assert re.findall(r's->hardware_qualified\s*=\s*([^;]+);', read) == ['0u']
+    assert re.findall(r's->hardware_qualified\s*=\s*([^;]+);', read) == ['0u', 's->config_valid && s->raw_valid && board_trial_live(board_trial())']
+    board=without_comments((root/'firmware/board/lks_evb_mvpowpre/board_init.c').read_text(encoding='utf8'))
+    assert function(board,'board_trial').strip()=='return 0;'
     assert 's->raw_valid=s->raw<=1u;' in read
     assert 'if (s->config_valid && s->raw_valid) s->blockers=0u;' in read
     enable = function(source, 'LksProtection_SetMoe')
-    assert re.search(
-        r'if\s*\(enable\s*!=\s*0u\)\s*\{\s*'
-        r'LksProtection_ExitCritical\(key\);\s*return PROTECTION_BLOCKED;\s*\}',
-        enable), 'MOE enable must return BLOCKED before register writes'
-    assert not re.search(r'MCPWM0_FAIL012\s*\|=', enable)
+    assert 'result=take_outputs();' in enable
+    assert 'board_pwm_inputs_off();' in enable
+    ready=function(source,'output_ready')
+    for token in ('!s.hardware_qualified','s.moe','s.eif','s.raw','MCPWM0_DTH00','MCPWM0_DTH01','board_stop_pressed()'):
+        assert token in ready
+    take=function(source,'take_outputs')
+    assert take.index('!output_ready()')<take.index('GPIO_PinAFConfig')<take.rindex('output_ready()')<take.index('MCPWM0_FAIL012 |=')
+    assert take.index('MCPWM0_FAIL012 &=')<take.index('board_pwm_inputs_off()')
     clear = function(source, 'LksProtection_ClearFail')
     assert clear.strip() == 'return PROTECTION_BLOCKED;'
     init = function(source, 'LksProtection_Init')
@@ -140,7 +145,7 @@ def check(root):
         assert re.search(forbidden_write, example), example
     assert not re.search(forbidden_write, stage)
     print('PASS: blocked platform SOURCE guard (not hardware): '
-          'hardware qualification=0, FAIL1_EN default=0, '
+          'no board record, FAIL1 armed separately, '
           'RUN/MOE/CLEAR blocked; P0-P4 not executed', flush=True)
 
 

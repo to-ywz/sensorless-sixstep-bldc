@@ -1,0 +1,78 @@
+"""Execute the formal six-pad handoff against a simulated GPIO register bank."""
+from pathlib import Path
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[2]
+platform = root / "firmware/platform/lks32mc071"
+board = root / "firmware/board/lks_evb_mvpowpre"
+src = (platform / "lks_protection.c").read_text(encoding="utf8")
+body = src[src.index("static bool output_ready("):src.index("#endif",src.index("static bool output_ready("))]
+fixture = r"""
+#include <assert.h>
+#include <stdio.h>
+#include "board_trial.h"
+#include "lks_protection.h"
+#include "lks_motor_pwm.h"
+#define BOARD_PWM_FIRST_PIN 4
+#define BOARD_PWM_LAST_PIN 9
+#define BOARD_PWM_PIN_MASK 0x3f0
+#define BOARD_PWM_LOW_SIDE_PINS 0x2a0
+#define AF3_MCPWM 3
+#define PRT_UNLOCK 0xdead
+#define PRT_LOCK 0xcafe
+#define MCPWM0_FAIL012_MOE_BIT 64
+#define MCPWM0_IO01_CH0_NS_BIT 4
+#define MCPWM0_IO01_CH0_PS_BIT 8
+#define MCPWM0_IO01_CH0_NP_BIT 1
+#define MCPWM0_IO01_CH0_SCTRLN_BIT 16
+typedef struct {unsigned F7654,FBA98;} Pads;
+static Pads pads,*GPIO1=&pads;
+static unsigned MCPWM0_DTH00=48,MCPWM0_DTH01=48,MCPWM0_TH0=1500;
+static unsigned MCPWM0_TH00=65386,MCPWM0_TH10=65386,MCPWM0_TH20=65386;
+static unsigned MCPWM0_TH01=150,MCPWM0_TH11=150,MCPWM0_TH21=150;
+static unsigned MCPWM0_IO01=0x1d05,MCPWM0_IO23=13,MCPWM0_PRT,MCPWM0_FAIL012,MCPWM0_EIF;
+static unsigned count,scenario;
+static bool ok(void){return true;}
+#ifdef V03_LOGIC_ONLY
+#define LOGIC true
+#else
+#define LOGIC false
+#endif
+static BoardTrial b={{1,{{0,1000},{0,1000},{0,1000}}},1,48000,200,100,LOGIC,ok,ok};
+const BoardTrial *board_trial(void){return &b;}
+void LksProtection_ReadLocked(ProtectionSnapshot *s){
+ *s=(ProtectionSnapshot){.hardware_qualified=board_trial_live(&b),.config_valid=1,
+ .raw_valid=1,.fail012=0x420,.tclk=0x44,.eif=MCPWM0_EIF};}
+static bool board_stop_pressed(void){return scenario==2 && count==6;}
+uint32_t LksProtection_P0ReadRaw(void){return 0;}
+static unsigned GPIO_ReadInputData(Pads *p){(void)p;return 0x2a0;}
+static void GPIO_PinAFConfig(Pads *p,unsigned pin,unsigned af){
+ assert(!(MCPWM0_FAIL012 & 64) && pin==4+count++);
+ if(pin<8)p->F7654|=af<<(4*(pin-4));else p->FBA98|=af<<(4*(pin-8));}
+static void board_pwm_inputs_off(void){pads=(Pads){0};}
+#define __DSB() do {if(scenario==3 && (MCPWM0_FAIL012&64)) MCPWM0_EIF=32;} while(0)
+""" + body + r"""
+int main(void){
+ for(scenario=0;scenario<6;scenario++){
+    b.logic_only=scenario==1?!LOGIC:LOGIC;
+    MCPWM0_DTH00=scenario==4?47:48;
+    MCPWM0_TH11=scenario==5?151:150;
+    MCPWM0_FAIL012=MCPWM0_EIF=count=0;
+    board_pwm_inputs_off();
+    assert((take_outputs()==PROTECTION_OK)==(scenario==0));
+    if(!scenario)assert(count==6 && (MCPWM0_FAIL012&64));
+    else assert(!pads.F7654 && !pads.FBA98 && !(MCPWM0_FAIL012&64));
+    if(scenario==3)assert(MCPWM0_EIF==32);
+ }
+ puts("PASS mux: approved mock, wrong scope, STOP, FAIL rollback, dead time, threshold mismatch");
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "mux.c"
+    path.write_text(fixture, encoding="utf8")
+    for flags in ([], ["-DV03_LOGIC_ONLY"]):
+        exe = path.with_suffix(".exe")
+        subprocess.run(["gcc", "-std=c99", "-Wall", "-Werror", *flags, "-I"+str(platform),
+                        "-I"+str(board), str(path), "-o", str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)

@@ -64,8 +64,11 @@ ProtectionResult Protection_RequestRun(void)
     r=inspect(&s);
     if (r == PROTECTION_OK) {
         if (state != DISARMED || fault.latched) r=PROTECTION_INVALID;
+#ifndef LKS_BENCH_BUILD
+        else if (!s.hardware_qualified) r=PROTECTION_BLOCKED;
+#endif
         else {
-            /* 当前平台直接BLOCKED；未来放行后仍需再次检查。
+            /* 资格与实际输入必须在平台接管前后再次检查。
              * 后检查不能证明不存在硬件重开窗口，资格门禁不能跳过。 */
             r=LksProtection_SetMoe(1u);
             if (r == PROTECTION_OK) { state=RUNNING; r=inspect(&s); }

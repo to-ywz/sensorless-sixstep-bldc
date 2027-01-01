@@ -15,6 +15,14 @@
 #include "board_init.h"
 #include "board_pwm_pins.h"
 
+#include "board_trial.h"
+
+/** No signed-off board record or independent cutoff binding on this board yet. */
+const BoardTrial *board_trial(void)
+{
+    return 0;
+}
+
 #define BOARD_HEARTBEAT_IO  (GPIO_Pin_6)
 
 void board_pwm_inputs_off(void)

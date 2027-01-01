@@ -109,7 +109,7 @@ static bool arguments(const char *cursor, uint32_t values[], unsigned count)
 static bool motor_control(void)
 {
     bool accepted;
-    uint32_t values[4];
+    uint32_t values[6];
     if (!text) {
         if (!strcmp(line,"STOP")) { motor_request_stop(); return true; }
         return false;
@@ -184,9 +184,14 @@ static bool motor_control(void)
     else if (!strcmp(line,"AUTOSTART")) accepted=motor_request_auto_start();
     else if (!strncmp(line,"RAMP ",5u)) {
         accepted=false;
-        if (arguments(line+4,values,3u) && values[0]<=UINT8_MAX &&
+        bool extended=arguments(line+4,values,6u);
+        if ((extended || arguments(line+4,values,3u)) &&
+            (!extended || (values[3]<=500u && values[4]<=500u && values[5]<=40000u &&
+             values[3] && values[4] && values[5])) && values[0]<=UINT8_MAX &&
             values[1]<=UINT8_MAX && values[2]<=UINT16_MAX) {
-            MotorStartupRamp ramp={(uint8_t)values[0],(uint8_t)values[1],(uint16_t)values[2]};
+            MotorStartupRamp ramp={(uint8_t)values[0],(uint8_t)values[1],(uint16_t)values[2],
+                extended ? (uint16_t)values[3] : 0u, extended ? (uint16_t)values[4] : 0u,
+                extended ? (uint16_t)values[5] : 0u};
             accepted=motor_configure_startup_ramp(&ramp);
         }
     } else if (!strncmp(line,"OPEN ",5u)) {
@@ -249,7 +254,7 @@ static void command(void)
         reply("START | STOP | STOPWHY | IDLE | CLEAR | PWM sector duty_permille\r\n");
         reply("FIXED sector | ALIGN | ALIGNCFG sector duty_permille hold_ms\r\n");
         reply("OPEN sector interval_ms\r\n");
-        reply("AUTOSTART | RAMP initial_hz target_hz ramp_ms\r\n");
+        reply("AUTOSTART | RAMP initial_hz target_hz ramp_ms [initial_duty target_duty rise_ms]\r\n");
         reply("LIMITS pole_pairs duty_permille current_mA timeout_ms\r\n");
 #endif
         break;

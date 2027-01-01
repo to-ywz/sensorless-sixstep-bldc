@@ -21,7 +21,7 @@ typedef enum { PROTECTION_OK, PROTECTION_BLOCKED, PROTECTION_FAULT, PROTECTION_I
 typedef struct {
     uint32_t fail012, eif, ch_def, ch_mask, tclk, flt, sdcfg, auen;
     /* raw仅raw_valid=1时可解释；moe仅mcpwm_readable=1时有效。
-     * config_valid表示可供Manager使用的完整配置资格，当前恒0。 */
+     * config_valid表示可供Manager使用的完整配置资格，有效性独立于实板输出资格。 */
     uint32_t raw, moe, config_valid, blockers;
     /* Zero validity means corresponding values must not be consumed. */
     uint32_t sys_clk_fen, mcpwm_readable, raw_valid;

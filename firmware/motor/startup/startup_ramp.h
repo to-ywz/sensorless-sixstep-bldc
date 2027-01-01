@@ -10,7 +10,17 @@ typedef struct {
     uint8_t initial_hz;
     uint8_t target_hz;
     uint16_t ramp_ms;
+    /* All zero retains the original fixed-duty profile. */
+    uint16_t initial_duty, target_duty, align_rise_ms;
 } MotorStartupRamp;
+
+/** Monotone permille ramp. The 16-bit product fits unsigned 32 bits. */
+static inline uint16_t startup_voltage(uint16_t from,uint16_t to,uint32_t ms,uint16_t duration)
+{
+    if (!duration || ms>=duration) return to;
+    if (to<=from) return from;
+    return (uint16_t)(from+(uint32_t)(to-from)*ms/duration);
+}
 
 /** Return the interpolated electrical frequency in centihertz.
  * The caller verifies nonzero ramp duration and nondecreasing endpoints.

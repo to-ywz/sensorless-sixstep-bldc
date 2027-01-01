@@ -10,6 +10,8 @@
 #include "lks_protection.h"
 #include <string.h>
 #include "board_init.h"
+#include "board_trial.h"
+#include "board_pwm_pins.h"
 #include "lks_motor_pwm.h"
 
 #ifdef M2_P1_DYNAMIC
@@ -97,8 +99,7 @@ void LksProtection_ReadLocked(ProtectionSnapshot *s)
         /* FAIL1_EN (bit 5) excludes the disabled pattern 0x400/0xC70. */
         s->safe_config_matches=(s->fail012 & 0x20u) ? 0u : safe_config_matches(s);
     }
-    /* No qualified CMP/DAC setup yet: raw=0 is a placeholder, NOT a
-     * measurement. Even enabling CMP digital clock alone cannot qualify it. */
+    /* Fail closed until the board evidence and live interlocks agree. */
     s->raw_valid=0u;
     s->hardware_qualified=0u;
     s->config_valid=0u;
@@ -106,10 +107,14 @@ void LksProtection_ReadLocked(ProtectionSnapshot *s)
     if ((s->fail012 & 0xc38u)==0x420u) {
         s->raw=LksProtection_P0ReadRaw();
         s->raw_valid=s->raw<=1u;
-        /* Disarmed scheduling eligibility only; SetMoe(1) remains blocked. */
+        /* Disarmed acquisition remains available without a trial profile. */
         s->config_valid=(s->ch_def & 63u)==0x15u && (s->ch_mask & 63u)==63u &&
             !s->auen && !s->flt && !(s->sdcfg & 0x70u);
         if (s->config_valid && s->raw_valid) s->blockers=0u;
+        s->hardware_qualified=s->config_valid && s->raw_valid && board_trial_live(board_trial());
+        if (s->moe && (!s->hardware_qualified || MCPWM0_DTH00!=48u || MCPWM0_DTH01!=48u ||
+            GPIO1->F7654!=0x3333u || (GPIO1->FBA98 & 255u)!=0x33u))
+            s->config_valid=0u;
     }
 #endif
 #ifdef M2_P1_DYNAMIC
@@ -135,11 +140,75 @@ uint32_t LksProtection_SelectBenchOutput(uint32_t output)
 }
 #endif
 
+#ifndef LKS_BENCH_BUILD
+/** No mux change until all six GPIO levels and the inactive MCPWM defaults agree. */
+static bool output_ready(void)
+{
+    ProtectionSnapshot s;
+    LksProtection_ReadLocked(&s);
+    if (!s.hardware_qualified || !s.config_valid || s.blockers || s.moe || s.eif ||
+        !s.raw_valid || s.raw || board_stop_pressed() || (s.fail012 & 0xc78u)!=0x420u ||
+        (s.tclk & 0x47u)!=0x44u || MCPWM0_TH0!=MOTOR_PWM_HALF_PERIOD_TICKS ||
+        MCPWM0_DTH00!=48u || MCPWM0_DTH01!=48u) return false;
+    unsigned high=0u,low=0u;
+    uint32_t map=MCPWM0_IO01 | ((MCPWM0_IO23 & 255u)<<16);
+    for (unsigned i=0;i<3;i++,map>>=8) {
+        uint32_t pair=map & 255u;
+        if (pair==IO_HIGH_SIDE_PWM) ++high;
+        else if (pair==IO_LOW_SIDE_ON) ++low;
+        else if (pair!=IO_PAIR_OFF) return false;
+    }
+    int16_t lo=(int16_t)MCPWM0_TH00,hi=(int16_t)MCPWM0_TH01;
+    uint32_t width=(uint32_t)((int32_t)hi-lo);
+    const BoardTrial *trial=board_trial();
+    return high==1u && low==1u && trial && lo<=0 && hi>0 &&
+        (int16_t)MCPWM0_TH10==lo && (int16_t)MCPWM0_TH20==lo &&
+        (int16_t)MCPWM0_TH11==hi && (int16_t)MCPWM0_TH21==hi &&
+        lo==-(int32_t)(width/2u) && width>=motor_pwm_width(100u) &&
+        width<=motor_pwm_width(trial->max_permille);
+}
+
+static ProtectionResult take_outputs(void)
+{
+    if (!output_ready() || GPIO1->F7654 || (GPIO1->FBA98 & 255u) ||
+        (GPIO_ReadInputData(GPIO1) & BOARD_PWM_PIN_MASK)!=BOARD_PWM_LOW_SIDE_PINS)
+        return PROTECTION_BLOCKED;
+    for (unsigned pin=BOARD_PWM_FIRST_PIN;pin<=BOARD_PWM_LAST_PIN;pin++)
+        GPIO_PinAFConfig(GPIO1,pin,AF3_MCPWM);
+    __DSB();
+    if (GPIO1->F7654==0x3333u && (GPIO1->FBA98 & 255u)==0x33u &&
+        (GPIO_ReadInputData(GPIO1) & BOARD_PWM_PIN_MASK)==BOARD_PWM_LOW_SIDE_PINS &&
+        output_ready()) {
+        MCPWM0_PRT=PRT_UNLOCK;
+        MCPWM0_FAIL012 |= MCPWM0_FAIL012_MOE_BIT;
+        MCPWM0_PRT=PRT_LOCK;
+        __DSB();
+        if ((MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT) && !MCPWM0_EIF &&
+            !LksProtection_P0ReadRaw() && !board_stop_pressed() &&
+            board_trial_live(board_trial())) return PROTECTION_OK;
+    }
+    /* Return safe even before Manager records the fault. Never clear EIF. */
+    MCPWM0_PRT=PRT_UNLOCK;
+    MCPWM0_FAIL012 &= ~MCPWM0_FAIL012_MOE_BIT;
+    MCPWM0_PRT=PRT_LOCK;
+    __DSB();
+    board_pwm_inputs_off();
+    return PROTECTION_FAULT;
+}
+#endif
+
 ProtectionResult LksProtection_SetMoe(uint32_t enable)
 {
     ProtectionResult result;
     uint32_t key=LksProtection_EnterCritical();
     if (enable != 0u) {
+#ifndef LKS_BENCH_BUILD
+        if (enable==1u) {
+            result=take_outputs();
+            LksProtection_ExitCritical(key);
+            return result;
+        }
+#endif
 #ifdef M2_P1_DYNAMIC
         ProtectionSnapshot s;
         LksProtection_Read(&s);
@@ -178,6 +247,9 @@ ProtectionResult LksProtection_SetMoe(uint32_t enable)
     result=((MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT) ||
             (MCPWM0_TCLK & MCPWM0_TCLK_BASE_CNT0_EN_BIT)) ?
             PROTECTION_IO_ERROR : PROTECTION_OK;
+#ifndef LKS_BENCH_BUILD
+    if (GPIO1->F7654 || (GPIO1->FBA98 & 255u)) board_pwm_inputs_off();
+#endif
 #ifdef M2_P1_DYNAMIC
     board_pwm_inputs_off();
 #endif

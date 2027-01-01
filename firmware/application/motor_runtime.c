@@ -5,6 +5,7 @@
  */
 #include "motor_runtime.h"
 #include "board_init.h"
+#include "board_trial.h"
 #include "../platform/lks32mc071/lks_clock.h"
 #include "../common/fixed_schedule.h"
 #include "motor_monitor.h"
@@ -59,7 +60,7 @@ bool motor_window_stats(MotorWindowStats *out)
 }
 static uint8_t sector, requested_sector, requested_sink;
 static bool arm_retry_used;
-static uint16_t requested_duty;
+static volatile uint16_t requested_duty;
 static bool pending, adc_ready;
 static uint32_t startup_at, sample_at, queued_at;
 enum { MOTOR_CLOCK_HZ=48000000u, STATE_PERIOD_TICKS=48000u };
@@ -123,6 +124,15 @@ static MotorAlignParameters align_profile;
 static MotorStartupRamp startup_ramp;
 static uint32_t ramp_at, startup_phase_at, startup_centihz;
 static bool ready_after_update;
+static uint32_t align_total, initial_ms;
+static bool voltage_profile(const MotorStartupRamp *v)
+{
+    if (!v->initial_duty && !v->target_duty && !v->align_rise_ms) return true;
+    return v->align_rise_ms && v->align_rise_ms<=40000u &&
+        sixstep_duty_valid(align_profile.duty_permille) &&
+        v->initial_duty>=align_profile.duty_permille && v->target_duty>=v->initial_duty &&
+        v->target_duty<=parameters.max_duty_permille && sixstep_duty_valid(v->target_duty);
+}
 enum { STARTUP_TICK_SCALE=MOTOR_CLOCK_HZ/6u*100u,
        STARTUP_TICKS_PER_MS=MOTOR_CLOCK_HZ/1000u };
 
@@ -246,6 +256,22 @@ static bool sample_usable(void)
         frame.valid_mask==(1u<<sink) && delta>=-limit && delta<=limit;
 }
 
+bool motor_load_calibration(const CurrentCalibration *measured)
+{
+    if (state!=MOTOR_STOP || realtime_enabled || pending || !measured ||
+        !measured->version || measured->version<=calibration.version) return false;
+    for (unsigned i=0;i<CURRENT_PHASES;i++) {
+        const CurrentPhaseCalibration *c=&measured->phase[i];
+        if (c->zero_code<=-2047 || c->zero_code>=2047 ||
+            !c->microamps_per_code || c->microamps_per_code==INT32_MIN) return false;
+    }
+    calibration=*measured;
+    frame_current=false;
+    ++frame_epoch;
+    parameters.max_current_ma=0u; /* require fresh LIMITS and recomputation */
+    return true;
+}
+
 bool motor_configure(const MotorParameters *next)
 {
     if (!next || (state!=MOTOR_STOP && state!=MOTOR_IDLE) || pending ||
@@ -324,9 +350,14 @@ static bool auto_profile_valid(void)
         return false;
     uint32_t interval=startup_sector_ticks(STARTUP_TICK_SCALE,
                                            (uint32_t)startup_ramp.initial_hz*100u);
-    uint64_t budget=(uint64_t)align_profile.hold_ticks+3u*interval+
+    if (!voltage_profile(&startup_ramp)) return false;
+    uint64_t align=(uint64_t)align_profile.hold_ticks+
+        (uint64_t)startup_ramp.align_rise_ms*STARTUP_TICKS_PER_MS;
+    uint64_t budget=align+3u*interval+
         (uint64_t)startup_ramp.ramp_ms*STARTUP_TICKS_PER_MS+STATE_PERIOD_TICKS;
     if (budget>=parameters.start_timeout_ticks || interval<OPEN_MIN_INTERVAL_TICKS) return false;
+    align_total=(uint32_t)align;
+    initial_ms=interval/STARTUP_TICKS_PER_MS;
     launch_budget=(uint32_t)budget;
     return true;
 }
@@ -339,7 +370,7 @@ static bool request_start(MotorState next_state, uint8_t expected_sector, uint32
     LksProtection_Read(&safety);
     bool ready=state==MOTOR_IDLE && !pending && !board_stop_pressed() &&
                safety.hardware_qualified && applied_duty && applied_duty<=parameters.max_duty_permille &&
-               parameters.start_timeout_ticks && sample_usable();
+               parameters.start_timeout_ticks && parameters.max_current_ma && calibration.version && sample_usable();
     if ((next_state==MOTOR_FIXED_SECTOR || next_state==MOTOR_ALIGN ||
          next_state==MOTOR_AUTO_ALIGN || next_state==MOTOR_OPEN_LOOP) &&
         (expected_sector>=6u || expected_sector!=motor_applied_sector ||
@@ -348,11 +379,24 @@ static bool request_start(MotorState next_state, uint8_t expected_sector, uint32
     }
     if ((next_state==MOTOR_ALIGN || next_state==MOTOR_AUTO_ALIGN) &&
         (!align_valid(&align_profile,parameters.start_timeout_ticks) ||
-         applied_duty!=align_profile.duty_permille)) ready=false;
+         applied_duty!=((next_state==MOTOR_AUTO_ALIGN && startup_ramp.align_rise_ms) ? 100u : align_profile.duty_permille))) ready=false;
     if (next_state==MOTOR_AUTO_ALIGN && !auto_profile_valid()) ready=false;
     if (next_state==MOTOR_OPEN_LOOP &&
         (interval<OPEN_MIN_INTERVAL_TICKS || interval>=parameters.start_timeout_ticks ||
          parameters.start_timeout_ticks-interval<=STATE_PERIOD_TICKS)) ready=false;
+    const BoardTrial *trial=board_trial();
+    if (!board_trial_live(trial) || trial->measured.version!=calibration.version ||
+        parameters.max_duty_permille>trial->max_permille ||
+        parameters.max_current_ma>trial->max_ma || parameters.start_timeout_ticks>trial->max_ticks)
+        ready=false;
+    for (unsigned i=0;ready && i<CURRENT_PHASES;i++) {
+        if (trial->measured.phase[i].zero_code!=calibration.phase[i].zero_code ||
+            trial->measured.phase[i].microamps_per_code!=calibration.phase[i].microamps_per_code ||
+            !code_limit[i]) ready=false;
+    }
+    if (ready && trial->logic_only &&
+        ((next_state!=MOTOR_AUTO_ALIGN && next_state!=MOTOR_OPEN_LOOP) || bemf.required_edges))
+        ready=false;
     if (ready) {
         uint32_t started_at=motor_clock();
         ready=Protection_RequestRun()==PROTECTION_OK && Cbc_Run(&cbc,true);
@@ -367,12 +411,12 @@ static bool request_start(MotorState next_state, uint8_t expected_sector, uint32
             if (next_state==MOTOR_AUTO_ALIGN) {
                 startup_centihz=(uint32_t)startup_ramp.initial_hz*100u;
                 open_interval=startup_sector_ticks(STARTUP_TICK_SCALE,startup_centihz);
-                open_due=started_at+align_profile.hold_ticks+open_interval;
+                open_due=started_at+align_total+open_interval;
                 ramp_at=open_due+open_interval;
                 ready_after_update=false;
             }
             state=next_state;
-            if (state==MOTOR_AUTO_ALIGN) lks_step_timer(align_profile.hold_ticks);
+            if (state==MOTOR_AUTO_ALIGN) lks_step_timer(align_total);
             else if (state==MOTOR_OPEN_LOOP) lks_step_timer(open_due-motor_clock());
         } else {
             ready=false;
@@ -418,7 +462,7 @@ bool motor_configure_startup_ramp(const MotorStartupRamp *ramp)
 {
     uint32_t key=LksProtection_EnterCritical();
     bool valid=(state==MOTOR_STOP || state==MOTOR_IDLE) && !pending &&
-        startup_ramp_valid(ramp,STARTUP_TICK_SCALE,RAMP_MIN_TICKS);
+        startup_ramp_valid(ramp,STARTUP_TICK_SCALE,RAMP_MIN_TICKS) && voltage_profile(ramp);
     if (valid) startup_ramp=*ramp;
     LksProtection_ExitCritical(key);
     return valid;
@@ -521,7 +565,7 @@ static bool service_commutation(uint32_t now, bool timer_event)
         stop_with_reason(state==MOTOR_CLOSED_LOOP ? STOP_ENERGY : STOP_STARTUP,now-startup_at);
         return true;
     }
-    if (state==MOTOR_AUTO_ALIGN && now-startup_at>=align_profile.hold_ticks+STATE_PERIOD_TICKS) {
+    if (state==MOTOR_AUTO_ALIGN && now-startup_at>=align_total+STATE_PERIOD_TICKS) {
         stop_with_reason(STOP_ALIGN_TIMEOUT,now-startup_at);
         return true;
     }
@@ -534,7 +578,7 @@ static bool service_commutation(uint32_t now, bool timer_event)
         return true;
     }
     if (state==MOTOR_AUTO_ALIGN) {
-        if (now-startup_at<align_profile.hold_ticks) return false;
+        if (now-startup_at<align_total) return false;
         state=MOTOR_AUTO_OPEN;
         startup_phase_at=now;
     }
@@ -580,7 +624,7 @@ static bool service_commutation(uint32_t now, bool timer_event)
     stream_epoch=++frame_epoch;
     sector=motor_applied_sector=next;
     requested_sink=map.sink_phase;
-    requested_duty=duty;
+    if (state==MOTOR_CLOSED_LOOP && speed_duty) requested_duty=duty;
     stage_cycle=cycle;
     if (!tracking_bemf()) {
         uint32_t ramp_elapsed=open_due-ramp_at;
@@ -597,6 +641,7 @@ static bool service_commutation(uint32_t now, bool timer_event)
         open_due+=open_interval;
     } else if (state==MOTOR_BEMF_TRANSITION) open_due+=open_interval;
     if (ready_after_update) {
+        if (startup_ramp.target_duty) requested_duty=startup_ramp.target_duty;
         ready_after_update=false;
         state=bemf.required_edges ? MOTOR_BEMF_TRANSITION : MOTOR_OPEN_LOOP_READY;
         tracking.consecutive=0;
@@ -616,7 +661,7 @@ void motor_commutation_timer(void)
     if (!sample_protection_ok()) return;
     (void)service_commutation(motor_clock(),true);
     if (!realtime_enabled) return;
-    uint32_t due=state==MOTOR_AUTO_ALIGN ? startup_at+align_profile.hold_ticks :
+    uint32_t due=state==MOTOR_AUTO_ALIGN ? startup_at+align_total :
         tracking_bemf() && !tracking.accepted ?
         tracking.applied+open_interval/2u+bemf.tolerance_ticks+1u : open_due;
     uint32_t remaining=due-motor_clock();
@@ -720,9 +765,9 @@ static void service_pwm(void)
         return;
     }
     if (service_commutation(now,false)) return;
-    if (step.awaiting) {
-        if (step.discard || !sampler.streaming || !lks_current_stream_ready() ||
-            !lks_current_stream_select(&sampler,sector,requested_sink) ||
+    if (step.awaiting || (active() && requested_duty!=applied_duty)) {
+        if ((step.awaiting && (step.discard || !sampler.streaming || !lks_current_stream_ready() ||
+            !lks_current_stream_select(&sampler,sector,requested_sink))) ||
             (requested_duty!=applied_duty && !lks_motor_pwm_duty(requested_duty))) {
             reject_sample(3u,event.tick);
             return;
@@ -954,7 +999,29 @@ void motor_adc_irq(void)
     } else ADC0->IE=0u;
 }
 
-/** @brief Check slow protection and startup supervision every nominal millisecond. */
+/** 1 ms foreground command, consumed at T0. The initial dwell blends
+ * alignment into the starting voltage before the first forced step. */
+static void voltage_command(uint32_t now)
+{
+    if (!startup_ramp.align_rise_ms) return;
+    uint32_t age=now-startup_at;
+    uint16_t next;
+    if (state==MOTOR_AUTO_ALIGN) {
+        next=startup_voltage(100u,align_profile.duty_permille,
+            age/STARTUP_TICKS_PER_MS,startup_ramp.align_rise_ms);
+    } else if (state==MOTOR_AUTO_OPEN || state==MOTOR_RAMP_UP) {
+        uint32_t ramp_age=now-ramp_at;
+        if (ramp_age>=0x80000000u)
+            next=startup_voltage(align_profile.duty_permille,startup_ramp.initial_duty,
+                (age-align_total)/STARTUP_TICKS_PER_MS,(uint16_t)initial_ms);
+        else next=startup_voltage(startup_ramp.initial_duty,startup_ramp.target_duty,
+            ramp_age/STARTUP_TICKS_PER_MS,startup_ramp.ramp_ms);
+    } else return;
+    if (next>parameters.max_duty_permille) next=parameters.max_duty_permille;
+    requested_duty=next;
+}
+
+/** Check protection and startup supervision every nominal millisecond. */
 static void motor_state_task(void)
 {
     if (state!=MOTOR_FAULT && Protection_Process()!=PROTECTION_OK) {
@@ -973,6 +1040,7 @@ static void motor_state_task(void)
         LksProtection_ExitCritical(key);
         return;
     }
+    voltage_command(now);
     if (state==MOTOR_STARTUP && now-startup_at>=parameters.start_timeout_ticks)
         stop_with_reason(STOP_STARTUP,now-startup_at);
     else if (active() && step.awaiting) {
@@ -1052,6 +1120,11 @@ void motor_runtime_init(const MotorBemfSettings *boot_bemf)
     if (state==MOTOR_IDLE && board_stop_pressed()) motor_request_stop();
     /* Boot disarmed; only explicit opt-in may configure comparator pins. */
     if (state==MOTOR_IDLE && !motor_configure_bemf(boot_bemf)) motor_request_stop();
+    if (state==MOTOR_IDLE && board_trial()) {
+        motor_request_stop();
+        if (state==MOTOR_STOP && !motor_load_calibration(&board_trial()->measured))
+            stop_reason=STOP_SAMPLING;
+    }
     if (state==MOTOR_IDLE && !start_sampling()) motor_request_stop();
     lks_uart_init();
     diagnostic_init(snapshot,MOTOR_CLOCK_HZ);

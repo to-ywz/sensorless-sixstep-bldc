@@ -9,6 +9,12 @@
 #include "../../firmware/application/motor_runtime.c"
 #include "protection_fake_platform.h"
 
+static bool mock_gate=true;
+static bool mock_ok(void) { return mock_gate; }
+static BoardTrial fixture={
+    {1u,{{0,1000},{0,1000},{0,1000}}},1u,20000000u,200u,300u,false,mock_ok,mock_ok
+};
+const BoardTrial *board_trial(void) { return &fixture; }
 static FakeSysTick clock_regs;
 static bool stop_high=true, complete;
 static LksCurrentPwmEvent event;
@@ -447,10 +453,10 @@ static void check_auto_start(void)
     const MotorParameters limits={1u,300u,200u,5760000u};
     const MotorParameters short_limits={1u,300u,200u,192000u};
     const MotorAlignParameters align={3u,100u,12000u};
-    const MotorStartupRamp ramp={10u,16u,55u};
-    const MotorStartupRamp over_rate={10u,17u,55u};
-    const MotorStartupRamp decreasing={16u,10u,55u};
-    const MotorStartupRamp zero_duration={10u,16u,0u};
+    const MotorStartupRamp ramp={10u,16u,55u,0u,0u,0u};
+    const MotorStartupRamp over_rate={10u,17u,55u,0u,0u,0u};
+    const MotorStartupRamp decreasing={16u,10u,55u,0u,0u,0u};
+    const MotorStartupRamp zero_duration={10u,16u,0u,0u,0u,0u};
     uint32_t reason,detail;
 
     assert(startup_frequency(&ramp,0u)==1000u);
@@ -753,6 +759,7 @@ static void check_steps(void)
             uint8_t old=sector;
             pwm_boundary();
             assert(sampler.pending);
+            event.tick=(int16_t)((int)(n%3u)*600-700);
             open_due=motor_clock()-37u;
             if (scenario==1u) { motor_request_stop(); break; }
             stop_on_break=scenario==2u;
@@ -803,6 +810,58 @@ static void check_steps(void)
     motor_request_stop();
     calibration.version=0u;
     puts("Adjacent TIMER1 12 steps, 6 sink changes, 12 discarded, 37 ticks injected, STOP/FAIL PASS");
+}
+
+static void check_voltage(void)
+{
+    const MotorParameters limits={1u,300u,200u,9600000u};
+    const MotorAlignParameters align={3u,130u,240000u};
+    MotorStartupRamp ramp={10u,16u,55u,155u,245u,10u};
+    CurrentCalibration measured={2u,{{0,-1000},{0,1000},{0,1000}}};
+    assert(state==MOTOR_STOP);
+    measured.phase[1].microamps_per_code=0;
+    assert(!motor_load_calibration(&measured));
+    measured.phase[1].microamps_per_code=1000;
+    assert(motor_load_calibration(&measured) && !motor_load_calibration(&measured));
+    assert(!parameters.max_current_ma && !frame_current);
+    fixture.measured=measured;
+    assert(motor_configure(&limits) && motor_configure_align(&align));
+    ramp.target_duty=301u;
+    assert(!motor_configure_startup_ramp(&ramp));
+    ramp.target_duty=245u;
+    assert(motor_configure_startup_ramp(&ramp));
+    assert(startup_voltage(100u,500u,65534u,65535u)==499u);
+    align_ready();
+    mock_gate=false;
+    assert(!motor_request_auto_start());
+    mock_gate=true;
+    fixture.logic_only=true;
+    assert(!motor_request_auto_start());
+    fixture.logic_only=false;
+    fixture.measured.phase[0].microamps_per_code=1000;
+    assert(!motor_request_auto_start());
+    fixture.measured=measured;
+    for (unsigned i=0;i<2u;i++) {
+        fixed_task_enable(&motor_tasks[i],&task_states[i],motor_clock(),false);
+        fixed_task_enable(&motor_tasks[i],&task_states[i],motor_clock(),true);
+    }
+    assert(motor_request_auto_start());
+    assert(!motor_load_calibration(&measured));
+    unsigned previous=100u;
+    bool rise=false,blend=false,accelerate=false,hold=false;
+    for (unsigned n=0;n<4000u && active();++n) {
+        auto_cycle();
+        assert(applied_duty>=previous && applied_duty<=previous+5u && applied_duty<=245u);
+        if (applied_duty>100u && applied_duty<130u) rise=true;
+        if (applied_duty>130u && applied_duty<155u) blend=true;
+        if (applied_duty>155u && applied_duty<245u) accelerate=true;
+        if (state==MOTOR_OPEN_LOOP_READY && applied_duty==245u) hold=true;
+        previous=applied_duty;
+    }
+    printf("voltage stages %u%u%u%u state=%u stop=%u detail=%u last=%u\n",
+        rise,blend,accelerate,hold,state,stop_reason,stop_detail,previous);
+    assert(rise && blend && accelerate && hold && state==MOTOR_STOP && stop_reason==STOP_STARTUP);
+    puts("V03A measured profile mock, permit denial, duty 100->130->155->245, 10->16 Hz, hold timeout PASS");
 }
 
 int main(void)
@@ -949,6 +1008,8 @@ int main(void)
 #endif
     motor_request_stop();
     check_continuous_races();
+    if (state!=MOTOR_STOP) motor_request_stop();
+    check_voltage();
     Fake_AssertBalanced();
     puts("Formal motor IRQ, STOP race, fault, sample snapshot and overrun PASS");
     return 0;
