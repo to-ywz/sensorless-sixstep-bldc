@@ -21,16 +21,23 @@
  * Its caps are test bounds, not rated motor parameters. */
 const BoardTrial *board_trial(void)
 {
-#ifdef V03_LOGIC_ONLY
     extern bool LksProtection_CutoffReady(void);
+#ifdef V03_LOGIC_ONLY
     static const BoardTrial logic={
         .logic_only=true, .max_ticks=7200000u, .max_permille=200u,
         .cutoff_armed=LksProtection_CutoffReady
     };
     return &logic;
+#elif defined(LKS_BENCH_BUILD)
+    return NULL;
 #else
-    /* Power requires measured gains and verified trip coverage. */
-    return 0;
+    /* Board data only. Missing measurements and real trip input fail closed.
+     * Never populate these limits from logic-only defaults or UART. */
+    static const BoardTrial power={
+        .measured={0}, .max_ticks=0u, .max_ma=0u, .max_permille=0u,
+        .interlock_ok=NULL, .cutoff_armed=LksProtection_CutoffReady
+    };
+    return board_power_configured(&power) ? &power : NULL;
 #endif
 }
 
@@ -38,7 +45,7 @@ const BoardTrial *board_trial(void)
 
 void board_pwm_inputs_off(void)
 {
-    GPIO_InitTypeDef gpio;
+    GPIO_InitTypeDef gpio = {0};
     unsigned int pin;
 
     SYS_ModuleClockCmd(SYS_Module_GPIO, ENABLE);
@@ -61,7 +68,7 @@ void board_pwm_inputs_off(void)
 
 static void board_init_heartbeat(void)
 {
-    GPIO_InitTypeDef gpio;
+    GPIO_InitTypeDef gpio = {0};
 
     GPIO_PinAFConfig(GPIO0, GPIO_PinSource_6, AF0_GPIO);
     GPIO_ResetBits(GPIO0, BOARD_HEARTBEAT_IO);
@@ -103,7 +110,7 @@ void board_heartbeat_toggle(void)
 #ifdef LKS_BENCH_BUILD
 void board_p0_stimulus_init(void)
 {
-    GPIO_InitTypeDef gpio;
+    GPIO_InitTypeDef gpio = {0};
     GPIO_ResetBits(GPIO0, GPIO_Pin_0);
     GPIO_PinAFConfig(GPIO0, GPIO_PinSource_0, AF0_GPIO);
     GPIO_StructInit(&gpio);
@@ -122,7 +129,7 @@ void board_p0_stimulus_set(uint32_t high)
 
 void board_stop_init(void)
 {
-    GPIO_InitTypeDef gpio;
+    GPIO_InitTypeDef gpio = {0};
     GPIO_StructInit(&gpio);
     gpio.GPIO_Pin=GPIO_Pin_12;
     gpio.GPIO_Mode=GPIO_Mode_IN;

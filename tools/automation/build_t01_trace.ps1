@@ -1,5 +1,5 @@
 # Rebuild only. No debug, download, reset or target connection.
-param([Parameter(Mandatory=$true)][string]$UV4, [switch]$NoTrace, [switch]$IrqTx, [switch]$Pwm10k, [switch]$LogicOnly,
+param([Parameter(Mandatory=$true)][string]$UV4, [switch]$NoTrace, [switch]$IrqTx, [switch]$LogicOnly,
       [ValidateSet('External','R69','U')][string]$OcSource='External',
       [ValidateRange(-1,3)][int]$GainCode=-1)
 $ErrorActionPreference='Stop'
@@ -7,18 +7,17 @@ $root=Resolve-Path "$PSScriptRoot\..\..\firmware\projects\keil\lks32mc071"
 $source=Join-Path $root 'LK_StdPeriph.uvprojx'
 $temp=Join-Path $root 'T01_trace.uvprojx'
 if($IrqTx -and !$NoTrace){throw 'IRQ fallback requires -NoTrace'}
-$variant=if($Pwm10k){'PWM10K'}else{'PWM16K'}
+$variant='PWM16K'
 $variant+=if($IrqTx){'IRQ'}elseif($NoTrace){'DMA'}else{'Trace'}
 $macro=if($IrqTx){'RT01_TX_IRQ'}elseif($NoTrace){''}else{'MOTOR_TIMING_TRACE'}
-$variant='V03Run'+$variant
+$variant='V03RunR1'+$variant
 if($LogicOnly){
-    if($Pwm10k -or !$NoTrace -or $IrqTx -or $OcSource -ne 'External'){throw 'Logic target requires 16 kHz DMA external OC'}
+    if(!$NoTrace -or $IrqTx -or $OcSource -ne 'External'){throw 'Logic target requires 16 kHz DMA external OC'}
     $variant+='Logic'
     $macro='V03_LOGIC_ONLY'
 }
-if($Pwm10k){$macro=('MOTOR_PWM_10K,'+$macro).TrimEnd(',')}
 if($OcSource -ne 'External'){
-    if(!$NoTrace -or $IrqTx -or $Pwm10k -or $GainCode -lt 0){throw 'Explicit gain and isolated 16K DMA required'}
+    if(!$NoTrace -or $IrqTx -or $GainCode -lt 0){throw 'Explicit gain and isolated 16K DMA required'}
     $inputCode=if($OcSource -eq 'R69'){3}else{2}
     $macro="LKS_OC_SOURCE=$inputCode,LKS_OC_GAIN_CODE=$GainCode"
     $variant+="Oc${OcSource}G$GainCode"

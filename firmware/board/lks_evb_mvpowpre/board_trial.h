@@ -15,6 +15,19 @@ typedef struct {
     bool (*cutoff_armed)(void);
 } BoardTrial;
 const BoardTrial *board_trial(void);
+/** Static completeness only. Live interlock and cutoff checks follow initialization. */
+static inline bool board_power_configured(const BoardTrial *p)
+{
+    if (!p || p->logic_only || !p->measured.version || !p->interlock_ok ||
+        !p->cutoff_armed || !p->max_ma || p->max_permille<100u || p->max_permille>500u ||
+        p->max_ticks<128u || p->max_ticks/128u>=65535u) return false;
+    for (unsigned i=0;i<CURRENT_PHASES;i++) {
+        CurrentPhaseCalibration c=p->measured.phase[i];
+        if (c.zero_code<=-2047 || c.zero_code>=2047 || !c.microamps_per_code ||
+            c.microamps_per_code==INT32_MIN) return false;
+    }
+    return true;
+}
 static inline bool board_trial_live(const BoardTrial *b)
 {
 #ifdef V03_LOGIC_ONLY

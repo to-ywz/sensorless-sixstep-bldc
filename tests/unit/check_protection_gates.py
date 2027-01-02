@@ -62,7 +62,11 @@ def check(root):
     assert 'EnterCritical' not in read and 'ExitCritical' not in read
     assert re.findall(r's->hardware_qualified\s*=\s*([^;]+);', read) == ['0u', 's->config_valid && s->raw_valid && board_trial_live(board_trial())']
     board=without_comments((root/'firmware/board/lks_evb_mvpowpre/board_init.c').read_text(encoding='utf8'))
-    assert re.search(r'#else\s+return 0;\s+#endif', function(board,'board_trial'))
+    trial=function(board,'board_trial')
+    assert '.measured={0}' in trial and '.interlock_ok=NULL' in trial
+    assert 'return board_power_configured(&power) ? &power : NULL;' in trial
+    assert 'TIM_TimerInitTypeDef timer = {0};' in platform_text
+    assert platform_text.index('TIM_TimerStrutInit(&timer)') < platform_text.index('timer.Timer_EN=DISABLE') < platform_text.index('TIM_TimerInit(UTIMER0,&timer)')
     assert 's->raw_valid=s->raw<=1u;' in read
     assert 'if (s->config_valid && s->raw_valid) s->blockers=0u;' in read
     enable = function(source, 'LksProtection_SetMoe')

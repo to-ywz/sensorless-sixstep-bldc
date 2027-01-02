@@ -128,7 +128,7 @@ bool lks_bemf_inputs(void)
     ProtectionSnapshot safe;
     LksProtection_Read(&safe);
     if (!safe.mcpwm_readable || safe.moe || safe.eif) return false;
-    GPIO_InitTypeDef gpio;
+    GPIO_InitTypeDef gpio = {0};
     GPIO_StructInit(&gpio);
     gpio.GPIO_Pin=GPIO_Pin_11 | GPIO_Pin_12 | GPIO_Pin_13;
     gpio.GPIO_Mode=GPIO_Mode_ANA;

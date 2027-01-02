@@ -539,11 +539,12 @@ static void check_auto_start(void)
     stop_high=true;
     assert(state==MOTOR_STOP && !fake.current.moe && !pending);
     const MotorBemfSettings settings={1000u,50000u,3u,true};
-    for (unsigned mode=1;mode<3u;++mode) {
+    for (unsigned mode=0;mode<3u;++mode) {
         MotorParameters takeover_limits=limits;
         takeover_limits.start_timeout_ticks=9600000u;
         assert(motor_configure(&takeover_limits));
         assert(motor_configure_bemf(&settings));
+        assert(motor_configure_timing(0u,mode ? 0u : 2u));
         align_ready();
         assert(motor_request_auto_start());
         assert(step_delay && !motor_speed_duty(100u));
@@ -580,7 +581,10 @@ static void check_auto_start(void)
         }
         printf("R2 edges=%u duty_update=%u stop=%u detail=%u\n",edges,changed,stop_reason,stop_detail);
         assert(step_delay==0u);
-        if (mode==2u) {
+        if (!mode) {
+            assert(!edges && state==MOTOR_STOP && stop_reason==STOP_TRANSFER);
+            assert(stop_detail>=2u*STARTUP_TICKS_PER_MS);
+        } else if (mode==2u) {
             assert(edges>4u && changed && state==MOTOR_STOP && stop_reason==STOP_ENERGY);
             assert(stop_detail>=takeover_limits.start_timeout_ticks && stop_detail>launch_budget);
         } else assert(edges==4u && changed && state==MOTOR_STOP && stop_reason==STOP_BEMF_LOST);
@@ -626,7 +630,7 @@ static void check_trace(void)
     assert(strstr(reply_bytes,expected_status));
     sample_count=captured_count;
     query_trace("VERSION\n");
-    assert(strstr(reply_bytes,MOTOR_PWM_PERIOD_TICKS==3001u ? "V03-PWM16K-rt02br2-trace02" : "V03-PWM10K-rt02br2-trace02"));
+    assert(strstr(reply_bytes,"V03-PWM16K-rt02br2-trace02"));
     query_trace("RTWINDOW\n");
     assert(strstr(reply_bytes,"WIN received,late,min,period "));
     query_trace("ARMTRACE\n");
@@ -870,11 +874,7 @@ int main(void)
 {
     const MotorParameters limits={1u,300u,200u,192000u};
     DiagnosticSnapshot observed;
-#ifdef MOTOR_PWM_10K
-    assert(MOTOR_PWM_HALF_PERIOD_TICKS==2400 && MOTOR_PWM_PERIOD_TICKS==4801);
-#else
     assert(MOTOR_PWM_HALF_PERIOD_TICKS==1500 && MOTOR_PWM_PERIOD_TICKS==3001);
-#endif
     assert(MOTOR_STAGE_LATEST==-256 && MOTOR_FRAME_MAX_AGE_TICKS==2u*MOTOR_PWM_PERIOD_TICKS);
     for (unsigned duty=100; duty<=500; ++duty) {
         int width=(int)motor_pwm_width(duty);

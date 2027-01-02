@@ -36,7 +36,7 @@ def windows(path):
             raise ValueError("STOP state or evidence changed after shutdown")
     meta=groups.pop("")
     version=meta["VERSION"][0][1].decode().split()[1]
-    if version not in ("V03-PWM10K-dma01","V03-PWM16K-dma01","V03-PWM16K-trace01",
+    if version not in ("V03-PWM16K-runr1-dma","V03-PWM10K-dma01","V03-PWM16K-dma01","V03-PWM16K-trace01",
                        "V03-PWM10K-rt02b-dma01","V03-PWM16K-rt02b-dma01",
                        "V03-PWM10K-rt02br1-dma01","V03-PWM16K-rt02br1-dma01",
                        "V03-PWM16K-rt02br1-trace01",

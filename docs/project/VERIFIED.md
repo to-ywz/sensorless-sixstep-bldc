@@ -14,5 +14,6 @@
 | V08 | [历史 CBC 隔离记录](../../tests/test_cases/V02-PLAN-000-workplan.md) 仅复用对应配置中的截断和锁存行为 | R69 前端可作可靠逐波调节或严重过流保护 |
 | V09 | [LogicOnly 收尾](../../tests/reports/V03-A-Logic/review.md) 16 kHz 未标定原码启动、故障退出及双版接管 Mock，双频主机回归，两个 16 kHz 构建通过 | 无实物隔离证明、带电采样或六路波形，不能上电 |
 | V10 | [正式运行增量](../../tests/reports/V03-Run/review.md) 双频主机、16 kHz 隔离斜坡 6 次相邻换相、限时读回 Mock、三份 Keil 构建 | 无六路实测、长窗截止或实际电流证明 |
+| V11 | [运行整改 R1](../../tests/reports/V03-Run-R1/review.md) 16 kHz 两版构建、启动时序、关断失败保留截止及锁存回归 | 离线模拟。连续换相与独立截止动作均待实测 |
 
 尚未实测的首转相关项目见 [交接](HANDOFF.md)。后续更新写明证据路径、硬件状态、固件基线与适用范围。

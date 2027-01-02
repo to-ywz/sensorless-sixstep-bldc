@@ -103,7 +103,7 @@ static void record_sample_fault(uint32_t reason, int16_t tick)
 
 enum { STOP_REQUEST=1, STOP_INPUT, STOP_SCHEDULER, STOP_STAGE_TIMEOUT,
        STOP_PROTECTION, STOP_SAMPLING, STOP_STAGE_REJECTED, STOP_STARTUP, STOP_FIXED_TIMEOUT,
-       STOP_ALIGN_COMPLETE, STOP_ALIGN_TIMEOUT, STOP_OPEN_TIMING, STOP_BEMF_LOST, STOP_TRANSFER, STOP_ENERGY };
+       STOP_ALIGN_COMPLETE, STOP_ALIGN_TIMEOUT, STOP_OPEN_TIMING, STOP_BEMF_LOST, STOP_TRANSFER, STOP_ENERGY, STOP_HOLD_COMPLETE };
 /* 48 MHz, one pole pair. The physical ceiling is NOT a release limit.
  * Keep the proven low-speed open profile. Allow a separate, conservative
  * 5 ms tracking floor, above break, commit and two fresh carrier slots. */
@@ -114,6 +114,7 @@ enum { OPEN_MIN_INTERVAL_TICKS=10u*STATE_PERIOD_TICKS,
        EXEC_MIN_TICKS=4u*MOTOR_PWM_PERIOD_TICKS,
        CLOSED_MAX_TICKS=0x3fffffffu };
 static uint32_t launch_budget, transfer_budget;
+static uint32_t target_hold_ticks, takeover_timeout_ticks;
 /** Serialized motor IRQs. STOP invalidates the outstanding acquisition. */
 static volatile struct {
     uint32_t due, confirmed, max_delay, discarded, count;
@@ -372,7 +373,10 @@ static bool auto_profile_valid(void)
         (uint64_t)startup_ramp.align_rise_ms*STARTUP_TICKS_PER_MS;
     uint64_t budget=align+3u*interval+
         (uint64_t)startup_ramp.ramp_ms*STARTUP_TICKS_PER_MS+STATE_PERIOD_TICKS;
-    if (budget>=parameters.start_timeout_ticks || interval<OPEN_MIN_INTERVAL_TICKS) return false;
+    /* Do not shorten a requested trajectory to fit the independent trial limit. */
+    uint32_t tail=bemf.required_edges ? takeover_timeout_ticks : target_hold_ticks;
+    if (budget+tail>=parameters.start_timeout_ticks || interval<OPEN_MIN_INTERVAL_TICKS)
+        return false;
     align_total=(uint32_t)align;
     initial_ms=interval/STARTUP_TICKS_PER_MS;
     launch_budget=(uint32_t)budget;
@@ -461,7 +465,7 @@ bool motor_configure_align(const MotorAlignParameters *profile)
 {
     uint32_t key=LksProtection_EnterCritical();
     bool valid=(state==MOTOR_STOP || state==MOTOR_IDLE) && !pending &&
-        align_valid(profile,parameters.start_timeout_ticks) &&
+        align_valid(profile,0x7fffffffu) &&
         profile->duty_permille<=parameters.max_duty_permille;
     if (valid) align_profile=*profile;
     LksProtection_ExitCritical(key);
@@ -486,6 +490,16 @@ bool motor_configure_startup_ramp(const MotorStartupRamp *ramp)
     if (valid) startup_ramp=*ramp;
     LksProtection_ExitCritical(key);
     return valid;
+}
+
+bool motor_configure_timing(uint32_t hold_ms, uint32_t transfer_ms)
+{
+    if ((state!=MOTOR_STOP && state!=MOTOR_IDLE) || pending ||
+        hold_ms>0x7fffffffu/STARTUP_TICKS_PER_MS ||
+        transfer_ms>0x7fffffffu/STARTUP_TICKS_PER_MS) return false;
+    target_hold_ticks=hold_ms*STARTUP_TICKS_PER_MS;
+    takeover_timeout_ticks=transfer_ms*STARTUP_TICKS_PER_MS;
+    return true;
 }
 
 bool motor_request_auto_start(void)
@@ -543,6 +557,11 @@ bool motor_bemf_edge(uint8_t phase, bool rising, uint32_t captured)
         phase!=tracking.phase || rising!=tracking.rising) return false;
     ++event_revision;
     if (!sample_protection_ok()) return false;
+    /* A late edge must not erase an expired transfer deadline before T0. */
+    if (state==MOTOR_BEMF_TRANSITION && motor_clock()-startup_phase_at>=transfer_budget) {
+        stop_with_reason(STOP_TRANSFER,motor_clock()-startup_phase_at);
+        return false;
+    }
     uint32_t age=captured-tracking.applied;
     uint32_t half=open_interval/2u;
     if (age<bemf.blank_ticks || age<half-bemf.tolerance_ticks ||
@@ -591,6 +610,11 @@ static bool service_commutation(uint32_t now, bool timer_event)
     }
     if ((state==MOTOR_AUTO_OPEN || state==MOTOR_RAMP_UP) && now-startup_at>=launch_budget) {
         stop_with_reason(STOP_STARTUP,now-startup_at);
+        return true;
+    }
+    if (state==MOTOR_OPEN_LOOP_READY && target_hold_ticks &&
+        now-startup_phase_at>=target_hold_ticks) {
+        stop_with_reason(STOP_HOLD_COMPLETE,now-startup_phase_at);
         return true;
     }
     if (state==MOTOR_BEMF_TRANSITION && now-startup_phase_at>=transfer_budget) {
@@ -665,7 +689,8 @@ static bool service_commutation(uint32_t now, bool timer_event)
         ready_after_update=false;
         state=bemf.required_edges ? MOTOR_BEMF_TRANSITION : MOTOR_OPEN_LOOP_READY;
         tracking.consecutive=0;
-        transfer_budget=(bemf.required_edges+1u)*open_interval;
+        transfer_budget=takeover_timeout_ticks ? takeover_timeout_ticks :
+            (bemf.required_edges+1u)*open_interval;
         startup_phase_at=step.confirmed;
     }
     if (tracking_bemf()) begin_bemf_sector(step.confirmed);

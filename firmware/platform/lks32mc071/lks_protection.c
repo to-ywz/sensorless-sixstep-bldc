@@ -179,8 +179,9 @@ static bool prepare_cutoff(uint32_t ticks)
     SYS->SFT_RST &= ~reset;
     SYS_WR_PROTECT=0u;
     __DSB();
-    TIM_TimerInitTypeDef timer;
+    TIM_TimerInitTypeDef timer = {0};
     TIM_TimerStrutInit(&timer);
+    timer.Timer_EN=DISABLE;
     cutoff_counts=ticks/128u;
     timer.Timer_ClockDiv=TIMER_CLK_DIV128;
     timer.Timer_TH=65535u;
@@ -189,7 +190,7 @@ static bool prepare_cutoff(uint32_t ticks)
     TIM_TimerInit(UTIMER0,&timer);
     TIM_TimerCmd(UTIMER0,DISABLE);
     UTIMER0->CNT=0u;
-    CLU_InitTypeDef clu;
+    CLU_InitTypeDef clu = {0};
     CLU_StructInit(&clu);
     clu.EN=clu.OEN=1u;
     clu.MXA=CLU_MXA_CLU0_Timer0ch0ovfl;
@@ -318,15 +319,25 @@ ProtectionResult LksProtection_SetMoe(uint32_t enable)
      * 不清EIF：普通STOP必须保留故障证据。 */
     MCPWM0_PRT=PRT_UNLOCK;
     MCPWM0_FAIL012 &= ~MCPWM0_FAIL012_MOE_BIT;
-    MCPWM0_TCLK &= ~MCPWM0_TCLK_BASE_CNT0_EN_BIT;
+    __DSB();
+    /* Do not freeze a live bridge at its last PWM level on failed MOE clear. */
+    if (!(MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT))
+        MCPWM0_TCLK &= ~MCPWM0_TCLK_BASE_CNT0_EN_BIT;
     __DSB();
     MCPWM0_PRT=PRT_LOCK;
     result=((MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT) ||
             (MCPWM0_TCLK & MCPWM0_TCLK_BASE_CNT0_EN_BIT)) ?
             PROTECTION_IO_ERROR : PROTECTION_OK;
 #ifndef LKS_BENCH_BUILD
-    if (cutoff_used) TIM_TimerCmd(UTIMER0,DISABLE);
     if (GPIO1->F7654 || (GPIO1->FBA98 & 255u)) board_pwm_inputs_off();
+    __DSB();
+    /* Keep the independent trip alive on any failed shutdown readback. */
+    if (cutoff_used) {
+        if (GPIO1->F7654 || (GPIO1->FBA98 & 255u) ||
+            (GPIO_ReadInputData(GPIO1) & BOARD_PWM_PIN_MASK)!=BOARD_PWM_LOW_SIDE_PINS ||
+            (MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT)) result=PROTECTION_IO_ERROR;
+        if (result==PROTECTION_OK) TIM_TimerCmd(UTIMER0,DISABLE);
+    }
 #endif
 #ifdef M2_P1_DYNAMIC
     board_pwm_inputs_off();
@@ -336,7 +347,7 @@ ProtectionResult LksProtection_SetMoe(uint32_t enable)
 }
 ProtectionResult LksProtection_Init(ProtectionSnapshot *boot)
 {
-    MCPWM_InitTypeDef cfg;
+    MCPWM_InitTypeDef cfg = {0};
     ProtectionSnapshot current;
     if (boot == 0) return PROTECTION_INVALID;
     memset(boot,0,sizeof(*boot));
@@ -425,7 +436,7 @@ uint32_t LksProtection_P0Init(void)
                             SYS_AFE_REG3_CMP1_SELN_MASK;
     uint32_t input=CMP1_SELP_IP0;
     if (LKS_OC_SOURCE==LKS_OC_EXTERNAL) {
-        GPIO_InitTypeDef gpio;
+        GPIO_InitTypeDef gpio = {0};
         GPIO_StructInit(&gpio);
         gpio.GPIO_Pin=GPIO_Pin_1;
         gpio.GPIO_Mode=GPIO_Mode_ANA;

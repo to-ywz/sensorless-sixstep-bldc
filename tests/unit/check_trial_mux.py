@@ -8,6 +8,7 @@ platform = root / "firmware/platform/lks32mc071"
 board = root / "firmware/board/lks_evb_mvpowpre"
 src = (platform / "lks_protection.c").read_text(encoding="utf8")
 body = src[src.index("static bool output_ready("):src.index("#endif",src.index("static bool output_ready("))]
+off = src[src.index("/* Safe disable"):src.index("ProtectionResult LksProtection_Init(")]
 fixture = r"""
 #include <assert.h>
 #include <stdio.h>
@@ -52,18 +53,39 @@ void LksProtection_ReadLocked(ProtectionSnapshot *s){
 static bool start_cutoff(void){return scenario!=8;}
 static bool board_stop_pressed(void){return scenario==2 && count==6;}
 uint32_t LksProtection_P0ReadRaw(void){return 0;}
-static unsigned GPIO_ReadInputData(Pads *p){(void)p;return 0x2a0;}
+static unsigned GPIO_ReadInputData(Pads *p){(void)p;return scenario==12 ? 0 : 0x2a0;}
 static void GPIO_PinAFConfig(Pads *p,unsigned pin,unsigned af){
  assert(!(MCPWM0_FAIL012 & 64) && pin==4+count++);
  if(pin<8)p->F7654|=af<<(4*(pin-4));else p->FBA98|=af<<(4*(pin-8));}
-static void board_pwm_inputs_off(void){pads=(Pads){0};}
+static void board_pwm_inputs_off(void){if(scenario!=13)pads=(Pads){0};}
 #define __DSB() do {if(scenario==3 && (MCPWM0_FAIL012&64)) MCPWM0_EIF=32;} while(0)
 """ + body + r"""
+#undef __DSB
+#define __DSB() do {if(scenario==10) MCPWM0_FAIL012|=64; if(scenario==11) MCPWM0_TCLK|=4;} while(0)
+#define MCPWM0_TCLK_BASE_CNT0_EN_BIT 4
+#define SYS_Module_MCPWM0 1
+#define SYS_CLK_FEN (scenario==14 ? 0 : 1)
+#define SYS_ModuleClockCmd(mod,en) ((void)0)
+#define LksProtection_ExitCritical(k) ((void)0)
+#define TIM_TimerCmd(t,en) do {assert(!(MCPWM0_FAIL012&64) && !pads.F7654); timer_on=false;} while(0)
+static unsigned MCPWM0_TCLK;
+static bool cutoff_used=true, timer_on;
+static ProtectionResult shutdown_mock(void){
+    ProtectionResult result;
+""" + off + r"""
 int main(void){
+ assert(!board_power_configured(&b));
  assert(board_trial_live(&b)==LOGIC);
  if (!LOGIC) {
     b.measured=(CurrentCalibration){1,{{0,1000},{0,1000},{0,1000}}};
     b.max_ma=200;
+    assert(board_power_configured(&b));
+    b.measured.phase[2].microamps_per_code=0;
+    assert(!board_power_configured(&b));
+    b.measured.phase[2].microamps_per_code=1000;
+    b.max_ticks=65535u*128u;
+    assert(!board_power_configured(&b));
+    b.max_ticks=48000;
  }
  for(scenario=0;scenario<9;scenario++){
     adc.TRIG=scenario==6?0u:ADC_TRIG_MCPWM0_T0;
@@ -78,6 +100,14 @@ int main(void){
     else assert(!pads.F7654 && !pads.FBA98 && !(MCPWM0_FAIL012&64));
     if(scenario==3)assert(MCPWM0_EIF==32);
  }
+ for(scenario=9;scenario<=14;scenario++){
+    timer_on=true; pads.F7654=0x3333; pads.FBA98=0x33;
+    MCPWM0_FAIL012=0x670; MCPWM0_TCLK=4; MCPWM0_EIF=0x30;
+    assert(shutdown_mock()==(scenario==9 ? PROTECTION_OK : PROTECTION_IO_ERROR));
+    assert(timer_on==(scenario!=9) && MCPWM0_EIF==0x30);
+    if(scenario==10) assert(MCPWM0_TCLK&4);
+ }
+ puts("PASS shutdown: normal, stuck MOE, counter, pad level, mux and clock failure; EIF preserved");
  puts("PASS mux: approved mock, wrong scope, STOP, FAIL rollback, dead time, threshold mismatch, trigger, center, cutoff start failure");
 }
 """

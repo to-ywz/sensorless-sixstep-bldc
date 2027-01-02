@@ -5,7 +5,7 @@ param([Parameter(Mandatory=$true)][string]$Port,
       [switch]$Contrast,
       [switch]$VerifyStop,
       [switch]$FirstWindowOnly,
-      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01','PWM10K-dma01','PWM16K-dma01','PWM16K-trace01','PWM10K-rt02b-dma01','PWM16K-rt02b-dma01','PWM10K-rt02br1-dma01','PWM16K-rt02br1-dma01','PWM16K-rt02br1-trace01','PWM10K-rt02br2-dma01','PWM16K-rt02br2-dma01','PWM16K-rt02br2-trace01','PWM16K-rt02br2-dma02','PWM10K-rt02br2-dma02','PWM16K-rt02br2-trace02')][string]$Version='trace01')
+      [ValidateSet('trace01','trace02','r_trace01','lock01','dma01','r_dma01','PWM16K-dma01','PWM16K-trace01','PWM16K-rt02b-dma01','PWM16K-rt02br1-dma01','PWM16K-rt02br1-trace01','PWM16K-rt02br2-dma01','PWM16K-rt02br2-trace01','PWM16K-rt02br2-dma02','PWM16K-rt02br2-trace02','PWM16K-runr1-dma')][string]$Version='trace01')
 $ErrorActionPreference='Stop'
 $uart=[IO.Ports.SerialPort]::new($Port,115200)
 $uart.NewLine=([char]10).ToString()
@@ -122,7 +122,7 @@ function Measure-TracePair([string]$Kind,[int]$Index){
     Confirm-TraceIdle
 }
 if($Contrast -and $Version -in 'trace01','dma01','r_dma01'){throw 'Contrast requires lock01, trace02 or r_trace01'}
-if($VerifyStop -and $Version -notmatch '^PWM(10|16)K-rt02b((r[12])?-dma01|r2-dma02)$'){throw 'STOP check requires an RT-02B DMA candidate'}
+if($VerifyStop -and $Version -notmatch '^PWM16K-(rt02b((r[12])?-dma01|r2-dma02)|runr1-dma)$'){throw 'STOP check requires a supported 16K DMA image'}
 try {
     $uart.Open()
     if((Read-TraceReply 'MODE TEXT') -notmatch 'OK TEXT'){throw 'No text ACK'}

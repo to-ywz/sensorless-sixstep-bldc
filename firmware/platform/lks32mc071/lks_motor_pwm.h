@@ -11,11 +11,7 @@ typedef enum { MOTOR_STAGE_BLOCKED, MOTOR_STAGE_APPLIED, MOTOR_STAGE_LATE } Moto
 /* Center-aligned MCPWM count includes both endpoints. The ADC age
  * guard uses the span, preserving its strict pre-boundary cutoff. */
 enum {
-#ifdef MOTOR_PWM_10K
-    MOTOR_PWM_HALF_PERIOD_TICKS = 2400,
-#else
     MOTOR_PWM_HALF_PERIOD_TICKS = 1500,
-#endif
     MOTOR_PWM_COUNT_SPAN_TICKS = 2u * MOTOR_PWM_HALF_PERIOD_TICKS,
     MOTOR_PWM_PERIOD_TICKS = MOTOR_PWM_COUNT_SPAN_TICKS + 1u,
     MOTOR_FRAME_MAX_AGE_TICKS = 2u * MOTOR_PWM_PERIOD_TICKS

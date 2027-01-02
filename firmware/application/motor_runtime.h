@@ -68,6 +68,10 @@ bool motor_request_align(void);
 bool motor_request_open_loop(uint8_t expected_sector, uint32_t interval_ticks);
 /** Configure the electrical frequency ramp while disarmed. */
 bool motor_configure_startup_ramp(const MotorStartupRamp *ramp);
+/** STOP/IDLE only. Open-only hold or BEMF acquisition timeout in ms.
+ * Zero selects hold until trial stop or an edge-count-derived transfer timeout.
+ * Neither setting extends the absolute trial limit. */
+bool motor_configure_timing(uint32_t hold_ms, uint32_t transfer_ms);
 /** Explicitly start the configured automatic startup from the staged ALIGN sector. */
 bool motor_request_auto_start(void);
 void motor_request_stop(void);

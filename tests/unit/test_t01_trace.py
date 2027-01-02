@@ -30,7 +30,7 @@ class DecodeTest(unittest.TestCase):
     def test_pwm_matrix(self):
         import analyze_pwm as pwm
         self.assertEqual(pwm.delta(0xffffffff,2),3)
-        for period,image in [(4801,"PWM10K-dma01"),(3001,"PWM16K-dma01"),(3001,"PWM16K-trace01"),(3001,"PWM16K-rt02b-dma01")]:
+        for period,image in [(3001,"PWM16K-runr1-dma"),(3001,"PWM16K-dma01"),(3001,"PWM16K-trace01"),(3001,"PWM16K-rt02b-dma01")]:
             data=[]
             def add(cmd,b="",window=""):
                 data.append(json.dumps(dict(cmd=cmd,window=window,sent=len(data),

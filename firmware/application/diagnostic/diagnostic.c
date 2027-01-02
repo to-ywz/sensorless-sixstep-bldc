@@ -10,11 +10,7 @@
 #ifndef LKS_BENCH_BUILD
 #include "../motor_runtime.h"
 #include "../../platform/lks32mc071/lks_motor_pwm.h"
-#ifdef MOTOR_PWM_10K
-#define PWM_IMAGE "V03-PWM10K-"
-#else
 #define PWM_IMAGE "V03-PWM16K-"
-#endif
 #include "../motor_monitor.h"
 #include "../protection/protection_manager.h"
 #endif
@@ -182,7 +178,9 @@ static bool motor_control(void)
     } else if (!strcmp(line,"START")) accepted=motor_request_start();
     else if (!strcmp(line,"ALIGN")) accepted=motor_request_align();
     else if (!strcmp(line,"AUTOSTART")) accepted=motor_request_auto_start();
-    else if (!strncmp(line,"RAMP ",5u)) {
+    else if (!strncmp(line,"TIMING ",7u)) {
+        accepted=arguments(line+6,values,2u) && motor_configure_timing(values[0],values[1]);
+    } else if (!strncmp(line,"RAMP ",5u)) {
         accepted=false;
         bool extended=arguments(line+4,values,6u);
         if ((extended || arguments(line+4,values,3u)) &&
@@ -254,6 +252,7 @@ static void command(void)
         reply("START | STOP | STOPWHY | IDLE | CLEAR | PWM sector duty_permille\r\n");
         reply("FIXED sector | ALIGN | ALIGNCFG sector duty_permille hold_ms\r\n");
         reply("OPEN sector interval_ms\r\n");
+        reply("TIMING open_hold_ms transfer_timeout_ms\r\n");
         reply("AUTOSTART | RAMP initial_hz target_hz ramp_ms [initial_duty target_duty rise_ms]\r\n");
 #ifdef V03_LOGIC_ONLY
         reply("LOGIC ONLY: LIMITS pole_pairs duty_permille 0 timeout_ms\r\n");
@@ -274,8 +273,10 @@ static void command(void)
         reply("V0.3.0-dev " PWM_IMAGE "rt02br2-oc-r69 JustFloat-V03/1\r\n");
 #elif LKS_OC_SOURCE == 2
         reply("V0.3.0-dev " PWM_IMAGE "rt02br2-oc-u JustFloat-V03/1\r\n");
+#elif defined(V03_LOGIC_ONLY)
+        reply("V0.3.0-dev " PWM_IMAGE "runr1-logic JustFloat-V03/1\r\n");
 #else
-        reply("V0.3.0-dev " PWM_IMAGE "rt02br2-dma02 JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev " PWM_IMAGE "runr1-dma JustFloat-V03/1\r\n");
 #endif
 #endif
 #endif
