@@ -386,6 +386,9 @@ static bool auto_profile_valid(void)
 /** Serialize the start gate and state publication with PWM/ADC events. */
 static bool request_start(MotorState next_state, uint8_t expected_sector, uint32_t interval)
 {
+#ifdef V03_STAGE_PROBE
+    return false; /* Preload only. No start command may request MOE. */
+#endif
     ProtectionSnapshot safety;
     uint32_t key=LksProtection_EnterCritical();
     LksProtection_Read(&safety);
@@ -827,6 +830,9 @@ static void service_pwm(void)
         }
     }
     bool staging=pending;
+#ifdef V03_STAGE_PROBE
+    if (staging) stage_probe.entry=event.tick;
+#endif
     apply_boundary();
 #ifdef MOTOR_TIMING_TRACE
     trace_elapsed(&segment_max.pwm_to_stage,segment_start);

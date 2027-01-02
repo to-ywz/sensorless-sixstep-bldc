@@ -1,7 +1,5 @@
-# 最新交接 · V0.3 正式运行整改 R1
+# V0.3-A · A1 预装载超时，暂停 A2
 
-`review/v03-rt02b-runtime`，已审 f985cd18。本轮审核增量见[报告与镜像哈希](../../tests/reports/V03-Run-R1/review.md)。仅 16 kHz，主机与正式、隔离构建均通过。保留原有 RTE 及历史文件。未烧录、未上电。
+基线 e50691e7 有条件通过。[总控审核问题](../../tests/reports/V03-A-Final/cloud-review.md)。先看[接线、镜像与操作卡](../../tests/reports/V03-A-Final/review.md)。操作者确认隔离及 UN/VP 两通道，A1 烧录回读通过。PWM 3 100 入队后 STOP_STAGE_TIMEOUT，未发 AUTOSTART，MOE=0。A2 未执行。见[A1 诊断](../../tests/reports/V03-A-Final/boardA1-retry1/result.md)。[Stage1 单次诊断](../../tests/reports/V03-A-Final/stage1/result.md) 确认 1640 次均计数过晚，ADC 无异常。当前板上为拒绝启动的 Stage1，STOP、MOE=0。预计算只是备选，待总控裁决首次预装载时序，禁止直接重试。严禁接功率级。异常即停，保留现场，禁止自动重试。软件停止不算 A2 通过。
 
-下一次单独授权后，仅在操作者确认母线无电且已放电、驱动隔离、电机断开的条件下检查两件事。使用 runr1-logic 和 DHO914 快速核对相邻连续换相、启动斜坡。另确认 TIMER0→CLU0→FAIL0 实际截止，普通软件 STOP 不能作为证据。隔离版可驱动真实引脚，禁止带电。任何异常或版本不符即停止。
-
-正式 `board_trial()` 留空项见 board_init.c 的 power。按实物核对三相换算和回流窗口、可靠快速过流源及关断锁存、驱动互锁、母线储能与允许幅值和时间。未证实的 R69 不作唯一依据。超出 TIMER0 能力须先确认独立截止资源。T02 BLOCKED。首转优先，CBC、IPD、ST 电流模式和硬件优化后置。
+T02 BLOCKED。下一阶段先开环首转，再稳定启动，再 CMP0 接管。正式 power 缺实测三相换算、真实快速跳闸及互锁、允许电流和能量时限。不恢复历史专项，不用未验证 R69 代替保护。需要更长时间才评估 B07。保留既有 RTE 修改。

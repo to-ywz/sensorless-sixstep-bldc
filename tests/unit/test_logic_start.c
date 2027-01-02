@@ -25,7 +25,7 @@ int main(int argc,char **argv)
     motor_runtime_init(NULL);
     assert(state==MOTOR_STOP && !fake.current.moe && !calibration.version);
     query_trace("VERSION\n");
-    assert(strstr(reply_bytes,"V03-PWM16K-runr1-logic"));
+    assert(strstr(reply_bytes,"V03-PWM16K-a1-logic"));
     send_line("LIMITS 1 200 1 140\n",false);
     send_line("LIMITS 1 200 0 140\n",true);
     send_line(ramp_case ? "ALIGNCFG 3 105 10\n" : "ALIGNCFG 3 130 5\n",true);

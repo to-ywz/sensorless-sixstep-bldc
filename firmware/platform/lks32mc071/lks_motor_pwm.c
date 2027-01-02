@@ -27,6 +27,10 @@ bool lks_motor_pwm_boundary_irq(bool enable)
     return matches;
 }
 
+#ifdef V03_STAGE_PROBE
+volatile StageProbe stage_probe;
+#endif
+
 MotorStageResult lks_motor_pwm_stage(uint8_t next, uint16_t duty)
 {
     SixstepState phases;
@@ -45,10 +49,28 @@ MotorStageResult lks_motor_pwm_stage(uint8_t next, uint16_t duty)
         return MOTOR_STAGE_BLOCKED;
     }
     tick=(int16_t)MCPWM0_CNT0;
+#ifdef V03_STAGE_PROBE
+    uint32_t flags=MCPWM0_IF0;
+    if (tick < -MOTOR_PWM_HALF_PERIOD_TICKS || tick>=MOTOR_STAGE_LATEST || (flags & MCPWM0_IF0_T0_IF_BIT)) {
+        LksProtection_ExitCritical(key);
+        if (!(stage_probe.early | stage_probe.late | stage_probe.t0)) {
+            stage_probe.first_entry=stage_probe.entry;
+            stage_probe.first_tick=stage_probe.min_tick=stage_probe.max_tick=tick;
+            stage_probe.first_flags=flags;
+        }
+        if (tick<stage_probe.min_tick) stage_probe.min_tick=tick;
+        if (tick>stage_probe.max_tick) stage_probe.max_tick=tick;
+        if (tick < -MOTOR_PWM_HALF_PERIOD_TICKS) ++stage_probe.early;
+        else if (tick>=MOTOR_STAGE_LATEST) ++stage_probe.late;
+        else ++stage_probe.t0;
+        return MOTOR_STAGE_LATE;
+    }
+#else
     if (tick < -MOTOR_PWM_HALF_PERIOD_TICKS || tick>=MOTOR_STAGE_LATEST || (MCPWM0_IF0 & MCPWM0_IF0_T0_IF_BIT)) {
         LksProtection_ExitCritical(key);
         return MOTOR_STAGE_LATE;
     }
+#endif
     MCPWM0_PRT=0xDEADu;
     MCPWM0_IO01=io[0] | (io[1]<<8);
     MCPWM0_IO23=(MCPWM0_IO23 & 0xff00u) | io[2];
@@ -57,6 +79,9 @@ MotorStageResult lks_motor_pwm_stage(uint8_t next, uint16_t duty)
     MCPWM0_UPDATE=0x3fu;
     MCPWM0_PRT=0xCAFEu;
     LksProtection_ExitCritical(key);
+#ifdef V03_STAGE_PROBE
+    ++stage_probe.applied;
+#endif
     return MOTOR_STAGE_APPLIED;
 }
 

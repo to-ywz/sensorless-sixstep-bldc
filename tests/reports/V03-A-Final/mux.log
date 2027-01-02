@@ -1,0 +1,6 @@
+PASS six inactive mux steps, rollback with stuck MOE, bad preload refused; shutdown: normal, stuck MOE, counter, pad level, mux and clock failure; EIF preserved
+PASS mux: approved mock, wrong scope, STOP, FAIL rollback, dead time, threshold mismatch, trigger, center, cutoff start failure
+PASS six inactive mux steps, rollback with stuck MOE, bad preload refused; shutdown: normal, stuck MOE, counter, pad level, mux and clock failure; EIF preserved
+PASS mux: approved mock, wrong scope, STOP, FAIL rollback, dead time, threshold mismatch, trigger, center, cutoff start failure
+PASS six inactive mux steps, rollback with stuck MOE, bad preload refused; shutdown: normal, stuck MOE, counter, pad level, mux and clock failure; EIF preserved
+PASS mux: approved mock, wrong scope, STOP, FAIL rollback, dead time, threshold mismatch, trigger, center, cutoff start failure

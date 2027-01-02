@@ -12,5 +12,6 @@
 | D06 候选 | R69 → OPA3 → CMP1 → FAIL1 | CE2 旁路及 C7 响应未确认。不得用外部 OC 注入结果宣称真实相电流覆盖。未放行 CBC 自动重开 |
 | D07 已定 | 实时事件在中断或硬件处理，前台负责非实时计算及 UART DMA 诊断 | 诊断允许丢帧，避免长时间全局屏蔽。保护原子操作保留 |
 | D08 已定 | 唯一载波与首转安全边界 | 16 kHz 是唯一现行开发载波，未经明确要求不恢复 10 kHz。启动曲线与调试安全截止分别管理，超出独立截止能力拒绝运行，不压缩曲线或用 CPU 续期。模型只用于初估，实流、占空比和加速参数按实测整定。 |
+| D09 已定 | A 阶段只补 A1 相邻换相斜坡与 A2 独立截止 | 继承未变的 PWM、零点、比较器与 FAIL 证据。TIMER0→CLU0→FAIL0、CMP1→FAIL1、TIMER1 换相和 CMP0 过零保持。150 ms 仅短试验，A2 仅隔离版提前至 50 ms。不续期、不迁移 TIMER2。R69 独立试验及 CBC 扩展后置 |
 
 依据见 [架构](../architecture/software_architecture.md)、[总计划](../../tests/test_cases/V03-PLAN-000-workplan.md)、[历史 COMM-01](../../tests/reports/COMM-01/review.md) 和 [验证索引](VERIFIED.md)。

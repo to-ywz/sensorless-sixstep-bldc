@@ -1,5 +1,5 @@
 # Rebuild only. No debug, download, reset or target connection.
-param([Parameter(Mandatory=$true)][string]$UV4, [switch]$NoTrace, [switch]$IrqTx, [switch]$LogicOnly,
+param([Parameter(Mandatory=$true)][string]$UV4, [switch]$NoTrace, [switch]$IrqTx, [switch]$LogicOnly, [switch]$CutoffWitness, [switch]$StageProbe,
       [ValidateSet('External','R69','U')][string]$OcSource='External',
       [ValidateRange(-1,3)][int]$GainCode=-1)
 $ErrorActionPreference='Stop'
@@ -10,11 +10,15 @@ if($IrqTx -and !$NoTrace){throw 'IRQ fallback requires -NoTrace'}
 $variant='PWM16K'
 $variant+=if($IrqTx){'IRQ'}elseif($NoTrace){'DMA'}else{'Trace'}
 $macro=if($IrqTx){'RT01_TX_IRQ'}elseif($NoTrace){''}else{'MOTOR_TIMING_TRACE'}
-$variant='V03RunR1'+$variant
+$variant='V03A2'+$variant
+if($CutoffWitness -and !$LogicOnly){throw 'Cutoff witness requires -LogicOnly'}
+if($StageProbe -and (!$LogicOnly -or $CutoffWitness)){throw 'Stage probe requires LogicOnly without cutoff witness'}
 if($LogicOnly){
     if(!$NoTrace -or $IrqTx -or $OcSource -ne 'External'){throw 'Logic target requires 16 kHz DMA external OC'}
     $variant+='Logic'
     $macro='V03_LOGIC_ONLY'
+    if($StageProbe){$macro+=',V03_STAGE_PROBE'; $variant+='Stage1'}
+    if($CutoffWitness){$macro+=',V03_CUTOFF_WITNESS'; $variant+='Trip50'}
 }
 if($OcSource -ne 'External'){
     if(!$NoTrace -or $IrqTx -or $GainCode -lt 0){throw 'Explicit gain and isolated 16K DMA required'}

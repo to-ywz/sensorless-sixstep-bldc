@@ -17,6 +17,16 @@ enum {
     MOTOR_FRAME_MAX_AGE_TICKS = 2u * MOTOR_PWM_PERIOD_TICKS
 };
 #define MOTOR_STAGE_LATEST (-256)
+#ifdef V03_STAGE_PROBE
+#if !defined(V03_LOGIC_ONLY) || defined(V03_CUTOFF_WITNESS)
+#error "Preload probe is for disarmed LogicOnly only"
+#endif
+typedef struct {
+    int32_t entry, first_entry, first_tick, min_tick, max_tick;
+    uint32_t first_flags, early, late, t0, applied;
+} StageProbe;
+extern volatile StageProbe stage_probe;
+#endif
 /** Rounded center-aligned compare width for validated permille duty. */
 static inline uint32_t motor_pwm_width(uint16_t duty)
 {

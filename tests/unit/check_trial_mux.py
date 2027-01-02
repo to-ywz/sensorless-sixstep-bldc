@@ -9,6 +9,8 @@ board = root / "firmware/board/lks_evb_mvpowpre"
 src = (platform / "lks_protection.c").read_text(encoding="utf8")
 body = src[src.index("static bool output_ready("):src.index("#endif",src.index("static bool output_ready("))]
 off = src[src.index("/* Safe disable"):src.index("ProtectionResult LksProtection_Init(")]
+gpio = (board / "board_init.c").read_text(encoding="utf8")
+gpio = gpio[gpio.index("void board_pwm_inputs_off("):gpio.index("static void board_init_heartbeat(")]
 fixture = r"""
 #include <assert.h>
 #include <stdio.h>
@@ -27,7 +29,7 @@ fixture = r"""
 #define MCPWM0_IO01_CH0_PS_BIT 8
 #define MCPWM0_IO01_CH0_NP_BIT 1
 #define MCPWM0_IO01_CH0_SCTRLN_BIT 16
-typedef struct {unsigned F7654,FBA98;} Pads;
+typedef struct {unsigned F7654,FBA98,PIE,POE;} Pads;
 static Pads pads,*GPIO1=&pads;
 #define ADC_TRIG_MCPWM0_T0 1u
 static struct { unsigned TRIG; } adc;
@@ -54,11 +56,35 @@ static bool start_cutoff(void){return scenario!=8;}
 static bool board_stop_pressed(void){return scenario==2 && count==6;}
 uint32_t LksProtection_P0ReadRaw(void){return 0;}
 static unsigned GPIO_ReadInputData(Pads *p){(void)p;return scenario==12 ? 0 : 0x2a0;}
+static unsigned latch, transitions;
+#define BOARD_PWM_HIGH_SIDE_PINS 0x150
+#define AF0_GPIO 0
+#define GPIO_Mode_IO 3
+#define GPIO_PuPd_NOPULL 0
+#define SYS_ModuleClockCmd(mod,en) ((void)0)
+#define __DSB() ((void)0)
+typedef struct {unsigned GPIO_Pin, GPIO_Mode, GPIO_PuPd;} GPIO_InitTypeDef;
+#define GPIO_StructInit(x) ((void)0)
+static void GPIO_Init(Pads *p,GPIO_InitTypeDef *x){
+ assert(x->GPIO_Mode==GPIO_Mode_IO);
+ p->PIE=p->POE=x->GPIO_Pin;
+}
+#define GPIO_SetBits(p,b) (latch|=(b))
+#define GPIO_ResetBits(p,b) (latch&=~(b))
+static unsigned GPIO_ReadOutputData(Pads *p){(void)p;return scenario==15 ? 0 : latch;}
 static void GPIO_PinAFConfig(Pads *p,unsigned pin,unsigned af){
+ if(!af){
+    assert(((latch ^ BOARD_PWM_LOW_SIDE_PINS)&(1u<<pin))==0);
+    transitions++;
+    if(scenario==13)return;
+    if(pin<8)p->F7654&=~(15u<<(4*(pin-4)));else p->FBA98&=~(15u<<(4*(pin-8)));
+    return;
+ }
  assert(!(MCPWM0_FAIL012 & 64) && pin==4+count++);
  if(pin<8)p->F7654|=af<<(4*(pin-4));else p->FBA98|=af<<(4*(pin-8));}
-static void board_pwm_inputs_off(void){if(scenario!=13)pads=(Pads){0};}
-#define __DSB() do {if(scenario==3 && (MCPWM0_FAIL012&64)) MCPWM0_EIF=32;} while(0)
+""" + gpio + r"""
+#undef __DSB
+#define __DSB() do {if((scenario==3 || scenario==16) && (MCPWM0_FAIL012&64)) MCPWM0_EIF=32; if(scenario==16 && MCPWM0_EIF) MCPWM0_FAIL012|=64;} while(0)
 """ + body + r"""
 #undef __DSB
 #define __DSB() do {if(scenario==10) MCPWM0_FAIL012|=64; if(scenario==11) MCPWM0_TCLK|=4;} while(0)
@@ -75,6 +101,12 @@ static ProtectionResult shutdown_mock(void){
 """ + off + r"""
 int main(void){
  assert(!board_power_configured(&b));
+ assert(board_cutoff_ticks(48000u)==48000u);
+#ifdef V03_CUTOFF_WITNESS
+ assert(board_cutoff_ticks(7200000u)/128u==18750u);
+#else
+ assert(board_cutoff_ticks(7200000u)/128u==56250u);
+#endif
  assert(board_trial_live(&b)==LOGIC);
  if (!LOGIC) {
     b.measured=(CurrentCalibration){1,{{0,1000},{0,1000},{0,1000}}};
@@ -100,21 +132,26 @@ int main(void){
     else assert(!pads.F7654 && !pads.FBA98 && !(MCPWM0_FAIL012&64));
     if(scenario==3)assert(MCPWM0_EIF==32);
  }
- for(scenario=9;scenario<=14;scenario++){
+ scenario=16; count=0; MCPWM0_FAIL012=MCPWM0_EIF=0; transitions=0;
+ assert(take_outputs()==PROTECTION_FAULT && MCPWM0_EIF==32 && (MCPWM0_FAIL012&64));
+ assert(transitions==6 && !pads.F7654 && !pads.FBA98);
+ for(scenario=9;scenario<=15;scenario++){
+    transitions=0; latch=BOARD_PWM_HIGH_SIDE_PINS;
     timer_on=true; pads.F7654=0x3333; pads.FBA98=0x33;
     MCPWM0_FAIL012=0x670; MCPWM0_TCLK=4; MCPWM0_EIF=0x30;
     assert(shutdown_mock()==(scenario==9 ? PROTECTION_OK : PROTECTION_IO_ERROR));
     assert(timer_on==(scenario!=9) && MCPWM0_EIF==0x30);
-    if(scenario==10) assert(MCPWM0_TCLK&4);
+    if(scenario==10) assert((MCPWM0_TCLK&4) && transitions==6 && !pads.F7654 && !pads.FBA98);
+    if(scenario==15) assert(!transitions && pads.F7654==0x3333 && pads.FBA98==0x33);
  }
- puts("PASS shutdown: normal, stuck MOE, counter, pad level, mux and clock failure; EIF preserved");
+ puts("PASS six inactive mux steps, rollback with stuck MOE, bad preload refused; shutdown: normal, stuck MOE, counter, pad level, mux and clock failure; EIF preserved");
  puts("PASS mux: approved mock, wrong scope, STOP, FAIL rollback, dead time, threshold mismatch, trigger, center, cutoff start failure");
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "mux.c"
     path.write_text(fixture, encoding="utf8")
-    for flags in ([], ["-DV03_LOGIC_ONLY"]):
+    for flags in ([], ["-DV03_LOGIC_ONLY"], ["-DV03_LOGIC_ONLY", "-DV03_CUTOFF_WITNESS"]):
         exe = path.with_suffix(".exe")
         subprocess.run(["gcc", "-std=c99", "-Wall", "-Werror", *flags, "-I"+str(platform),
                         "-I"+str(board), str(path), "-o", str(exe)], check=True)

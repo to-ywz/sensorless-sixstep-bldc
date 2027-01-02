@@ -248,6 +248,8 @@ static bool output_ready(void)
 static ProtectionResult take_outputs(void)
 {
     if (!output_ready() || GPIO1->F7654 || (GPIO1->FBA98 & 255u) ||
+        (GPIO1->PIE & GPIO1->POE & BOARD_PWM_PIN_MASK)!=BOARD_PWM_PIN_MASK ||
+        (GPIO_ReadOutputData(GPIO1) & BOARD_PWM_PIN_MASK)!=BOARD_PWM_LOW_SIDE_PINS ||
         (GPIO_ReadInputData(GPIO1) & BOARD_PWM_PIN_MASK)!=BOARD_PWM_LOW_SIDE_PINS)
         return PROTECTION_BLOCKED;
     for (unsigned pin=BOARD_PWM_FIRST_PIN;pin<=BOARD_PWM_LAST_PIN;pin++)
@@ -334,6 +336,8 @@ ProtectionResult LksProtection_SetMoe(uint32_t enable)
     /* Keep the independent trip alive on any failed shutdown readback. */
     if (cutoff_used) {
         if (GPIO1->F7654 || (GPIO1->FBA98 & 255u) ||
+            (GPIO1->PIE & GPIO1->POE & BOARD_PWM_PIN_MASK)!=BOARD_PWM_PIN_MASK ||
+            (GPIO_ReadOutputData(GPIO1) & BOARD_PWM_PIN_MASK)!=BOARD_PWM_LOW_SIDE_PINS ||
             (GPIO_ReadInputData(GPIO1) & BOARD_PWM_PIN_MASK)!=BOARD_PWM_LOW_SIDE_PINS ||
             (MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT)) result=PROTECTION_IO_ERROR;
         if (result==PROTECTION_OK) TIM_TimerCmd(UTIMER0,DISABLE);
@@ -391,7 +395,11 @@ ProtectionResult LksProtection_Init(ProtectionSnapshot *boot)
     if (boot->eif & TRIP_FLAGS) return PROTECTION_FAULT;
     if (!LksProtection_P0Init() || !LksProtection_P1ProbeArm()) return PROTECTION_FAULT;
     const BoardTrial *profile=board_trial();
-    if (profile && (profile->cutoff_armed!=LksProtection_CutoffReady || !prepare_cutoff(profile->max_ticks))) return PROTECTION_FAULT;
+    if (profile) {
+        uint32_t ticks=board_cutoff_ticks(profile->max_ticks);
+        if (profile->cutoff_armed!=LksProtection_CutoffReady || !prepare_cutoff(ticks))
+            return PROTECTION_FAULT;
+    }
     return PROTECTION_OK;
 #endif
 #ifdef M2_P1_DYNAMIC

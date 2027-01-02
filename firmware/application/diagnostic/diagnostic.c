@@ -166,6 +166,17 @@ static bool motor_control(void)
         reply_fields("RT maxADC,0,0,0 ",stats.adc_max_ticks,0u,0u,0u);
         return true;
     }
+#ifdef V03_STAGE_PROBE
+    if (!strcmp(line,"STAGEWHY")) {
+        if (motor_state()!=MOTOR_STOP) { reply("BUSY\r\n"); return true; }
+        reply_fields("STAGE entry,tick,IF0,ok ",stage_probe.first_entry,stage_probe.first_tick,
+                     stage_probe.first_flags,stage_probe.applied);
+        reply_fields("STAGE early,late,t0,min ",stage_probe.early,stage_probe.late,
+                     stage_probe.t0,stage_probe.min_tick);
+        reply_fields("STAGE max,0,0,0 ",stage_probe.max_tick,0u,0u,0u);
+        return true;
+    }
+#endif
     if (!strcmp(line,"STOPWHY")) {
         uint32_t reason, detail;
         motor_stop_status(&reason,&detail);
@@ -273,8 +284,12 @@ static void command(void)
         reply("V0.3.0-dev " PWM_IMAGE "rt02br2-oc-r69 JustFloat-V03/1\r\n");
 #elif LKS_OC_SOURCE == 2
         reply("V0.3.0-dev " PWM_IMAGE "rt02br2-oc-u JustFloat-V03/1\r\n");
+#elif defined(V03_STAGE_PROBE)
+        reply("V0.3.0-dev " PWM_IMAGE "a1-stage1 JustFloat-V03/1\r\n");
+#elif defined(V03_CUTOFF_WITNESS)
+        reply("V0.3.0-dev " PWM_IMAGE "a2-trip50 JustFloat-V03/1\r\n");
 #elif defined(V03_LOGIC_ONLY)
-        reply("V0.3.0-dev " PWM_IMAGE "runr1-logic JustFloat-V03/1\r\n");
+        reply("V0.3.0-dev " PWM_IMAGE "a1-logic JustFloat-V03/1\r\n");
 #else
         reply("V0.3.0-dev " PWM_IMAGE "runr1-dma JustFloat-V03/1\r\n");
 #endif

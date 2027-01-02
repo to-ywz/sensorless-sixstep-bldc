@@ -13,6 +13,7 @@ parser.add_argument('--cc', default='gcc', help='Host C99 GCC-compatible compile
 suite = parser.add_mutually_exclusive_group()
 suite.add_argument('--current-only', action='store_true', help='Run only M3 current sampling Mock')
 suite.add_argument('--diagnostic-only', action='store_true', help='Run DEBUG-01 transport and M3 integration Mock')
+suite.add_argument('--logic-only', action='store_true', help='Run only the disconnected Runtime startup and gate checks')
 suite.add_argument('--outputs-only', action='store_true', help='Run independent A0-A4 output Mock')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
@@ -67,6 +68,8 @@ cases += [
 ]
 with tempfile.TemporaryDirectory(prefix='lks560-tests-') as temp:
     for name, includes, sources in cases:
+        if args.logic_only and name != 'motor-logic':
+            continue
         if args.current_only and not name.startswith('current'):
             continue
         if args.diagnostic_only and not name.startswith('uart'):

@@ -1,0 +1,11 @@
+PASS: blocked platform SOURCE guard (not hardware): no power profile, FAIL1 armed separately, power RUN/MOE/CLEAR blocked; P0-P4 not executed
+LogicOnly timed: no calibration, 5 adjacent changes, no restart PASS
+LogicOnly ramp: no calibration, 6 adjacent changes, no restart PASS
+LogicOnly hold: no calibration, 9 adjacent changes, no restart PASS
+LogicOnly stop: no calibration, 6 adjacent changes, no restart PASS
+LogicOnly fail: no calibration, 6 adjacent changes, no restart PASS
+LogicOnly loss: no calibration, 6 adjacent changes, no restart PASS
+LogicOnly cutoff: no calibration, 6 adjacent changes, no restart PASS
+LogicOnly saturated: no calibration, 6 adjacent changes, no restart PASS
+LogicOnly late: no calibration, 6 adjacent changes, no restart PASS
+LogicOnly missing: no calibration, 6 adjacent changes, no restart PASS

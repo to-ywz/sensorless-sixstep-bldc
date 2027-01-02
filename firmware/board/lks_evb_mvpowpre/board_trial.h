@@ -15,6 +15,17 @@ typedef struct {
     bool (*cutoff_armed)(void);
 } BoardTrial;
 const BoardTrial *board_trial(void);
+#if defined(V03_CUTOFF_WITNESS) && !defined(V03_LOGIC_ONLY)
+#error "Cutoff witness requires the disconnected logic-only image"
+#endif
+/** A2 can only shorten the one-shot. Never extend a board limit. */
+static inline uint32_t board_cutoff_ticks(uint32_t ticks)
+{
+#ifdef V03_CUTOFF_WITNESS
+    if (ticks>2400000u) return 2400000u;
+#endif
+    return ticks;
+}
 /** Static completeness only. Live interlock and cutoff checks follow initialization. */
 static inline bool board_power_configured(const BoardTrial *p)
 {

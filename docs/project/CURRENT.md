@@ -1,6 +1,6 @@
 # 当前状态 · V0.3-A 收尾
 
-开发分支 `review/v03-rt02b-runtime`，已审 `f985cd18`。本轮为正式运行路径离线审核增量，见[运行路径及构建证据](../../tests/reports/V03-Run-R1/review.md)。
+开发分支 `review/v03-rt02b-runtime`，`e50691e7` 有条件通过。A1 与 Stage1 在停机预装载时超时，未启动。A2 未执行，见[总控审核入口](../../tests/reports/V03-A-Final/cloud-review.md)。
 
 **目标**　FN550-90K（一对极）首次可控开环旋转。24 V 是候选母线电压。T02 仍为 BLOCKED，未批准功率运行。
 

@@ -50,18 +50,27 @@ void board_pwm_inputs_off(void)
 
     SYS_ModuleClockCmd(SYS_Module_GPIO, ENABLE);
 
-    /* Preload OFF before changing mux/direction. Callers must clear MOE
-     * first if MCPWM is active; otherwise muxing one pad at a time could
-     * expose an intermediate command. LKS560 OFF is HIN=0, LIN=1.
-     */
+    /* Attempt MOE clear first. Even if it sticks, replace each AF request
+     * only with its verified inactive level. Never write an active GPIO. */
     GPIO_ResetBits(GPIO1, BOARD_PWM_HIGH_SIDE_PINS);
     GPIO_SetBits(GPIO1, BOARD_PWM_LOW_SIDE_PINS);
+    __DSB();
+#ifndef LKS_BENCH_BUILD
+    /* Do not expose a stale latch. Protection checks mux and pad readback
+     * and keeps the independent cutoff running on a failed handoff. */
+    if ((GPIO_ReadOutputData(GPIO1) & BOARD_PWM_PIN_MASK)!=BOARD_PWM_LOW_SIDE_PINS)
+        return;
+#endif
     for (pin = BOARD_PWM_FIRST_PIN; pin <= BOARD_PWM_LAST_PIN; ++pin) {
         GPIO_PinAFConfig(GPIO1, pin, AF0_GPIO);
     }
     GPIO_StructInit(&gpio);
     gpio.GPIO_Pin = BOARD_PWM_PIN_MASK;
+#ifdef LKS_BENCH_BUILD
     gpio.GPIO_Mode = GPIO_Mode_OUT;
+#else
+    gpio.GPIO_Mode = GPIO_Mode_IO; /* Retain PIE for actual pad readback. */
+#endif
     gpio.GPIO_PuPd = GPIO_PuPd_NOPULL;
     GPIO_Init(GPIO1, &gpio);
 }
