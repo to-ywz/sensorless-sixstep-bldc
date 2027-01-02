@@ -17,10 +17,21 @@
 
 #include "board_trial.h"
 
-/** No signed-off board record or independent cutoff binding on this board yet. */
+/** Never connect a bus or driver to the dedicated logic image.
+ * Its caps are test bounds, not rated motor parameters. */
 const BoardTrial *board_trial(void)
 {
+#ifdef V03_LOGIC_ONLY
+    extern bool LksProtection_CutoffReady(void);
+    static const BoardTrial logic={
+        .logic_only=true, .max_ticks=7200000u, .max_permille=200u,
+        .cutoff_armed=LksProtection_CutoffReady
+    };
+    return &logic;
+#else
+    /* Power requires measured gains and verified trip coverage. */
     return 0;
+#endif
 }
 
 #define BOARD_HEARTBEAT_IO  (GPIO_Pin_6)

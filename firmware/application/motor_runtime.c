@@ -402,8 +402,7 @@ static bool request_start(MotorState next_state, uint8_t expected_sector, uint32
         (interval<OPEN_MIN_INTERVAL_TICKS || interval>=parameters.start_timeout_ticks ||
          parameters.start_timeout_ticks-interval<=STATE_PERIOD_TICKS)) ready=false;
     const BoardTrial *trial=board_trial();
-    if (!board_trial_live(trial) ||
-        parameters.max_duty_permille>trial->max_permille ||
+    if (!trial || !trial->max_ticks || parameters.max_duty_permille>trial->max_permille ||
         parameters.start_timeout_ticks>trial->max_ticks) ready=false;
 #ifdef V03_LOGIC_ONLY
     if ((next_state!=MOTOR_AUTO_ALIGN && next_state!=MOTOR_OPEN_LOOP) ||
@@ -745,7 +744,7 @@ static bool sample_protection_ok(void)
         stop_with_reason(STOP_INPUT,0u);
         return false;
     }
-    if (MCPWM0_EIF & MCPWM0_EIF_FAIL1_IF_BIT) {
+    if (MCPWM0_EIF & (MCPWM0_EIF_FAIL1_IF_BIT | MCPWM0_EIF_FAIL0_IF_BIT)) {
         stop_with_reason(STOP_PROTECTION,MCPWM0_EIF);
         return false;
     }

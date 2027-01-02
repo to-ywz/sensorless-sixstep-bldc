@@ -6,13 +6,14 @@
 /* Hardware FAIL observed by Runtime is driven by the protection test fixture. */
 #define MCPWM0_EIF fake.current.eif
 #define MCPWM0_EIF_FAIL1_IF_BIT FAKE_FAIL1
+#define MCPWM0_EIF_FAIL0_IF_BIT (1u<<4)
 #include "../../firmware/application/motor_runtime.c"
 #include "protection_fake_platform.h"
 
 static bool mock_gate=true;
 static bool mock_ok(void) { return mock_gate; }
 static BoardTrial fixture={
-    {1u,{{0,1000},{0,1000},{0,1000}}},1u,20000000u,200u,300u,false,mock_ok,mock_ok
+    {1u,{{0,1000},{0,1000},{0,1000}}},20000000u,200u,300u,false,mock_ok,mock_ok
 };
 static bool no_record;
 const BoardTrial *board_trial(void) { return no_record ? NULL : &fixture; }

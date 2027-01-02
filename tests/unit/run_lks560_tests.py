@@ -94,7 +94,7 @@ with tempfile.TemporaryDirectory(prefix='lks560-tests-') as temp:
                        ['-I'+str(root/p) for p in includes]+
                        [str(root/p) for p in sources]+['-o', exe], check=True)
         if name == 'motor-logic':
-            for scenario in ('hold','stop','fail','loss','cutoff','saturated','late','missing'):
+            for scenario in ('ramp','hold','stop','fail','loss','cutoff','saturated','late','missing'):
                 subprocess.run([exe,scenario], check=True, timeout=10)
         elif name == 'protection':
             scenarios = subprocess.check_output([exe, '--list'], text=True, timeout=10).splitlines()

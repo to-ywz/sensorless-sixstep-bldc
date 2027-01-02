@@ -25,6 +25,7 @@ static uint32_t initialized;
 #define PRT_UNLOCK 0xDEADu
 #define PRT_LOCK 0xCAFEu
 #define FAIL1_FLAG (1u << 5)
+#define TRIP_FLAGS (FAIL1_FLAG | (1u << 4))
 #define UNRESOLVED (PROTECTION_BLOCK_CLOCK | PROTECTION_BLOCK_WINDOW | PROTECTION_BLOCK_ANALOG | PROTECTION_BLOCK_RESTART)
 /* 保存调用前PRIMASK，支持Manager和平台层嵌套；退出不能无条件开中断。
  * 临界区防止可屏蔽中断与前台软件竞争，不会冻结异步硬件FAIL事件。 */
@@ -104,7 +105,7 @@ void LksProtection_ReadLocked(ProtectionSnapshot *s)
     s->hardware_qualified=0u;
     s->config_valid=0u;
 #ifndef LKS_BENCH_BUILD
-    if ((s->fail012 & 0xc38u)==0x420u) {
+    if ((s->fail012 & 0xf3cu)==0x630u || (s->fail012 & 0xc38u)==0x420u) {
         s->raw=LksProtection_P0ReadRaw();
         s->raw_valid=s->raw<=1u;
         /* Disarmed acquisition remains available without a trial profile. */
@@ -141,13 +142,87 @@ uint32_t LksProtection_SelectBenchOutput(uint32_t output)
 #endif
 
 #ifndef LKS_BENCH_BUILD
+/* M2 TIMER0 CH0 -> CLU0 held level -> FAIL0. Independent of TIMER1
+ * and CMP1/FAIL1. One shot per reset, no clearing a latched trip. */
+static bool cutoff_prepared, cutoff_used;
+static uint32_t cutoff_counts;
+#define CUTOFF_CLOCKS (SYS_Module_TIMER0 | SYS_Module_CL0)
+
+bool LksProtection_CutoffReady(void)
+{
+    if (!cutoff_prepared || (SYS_CLK_FEN & CUTOFF_CLOCKS)!=CUTOFF_CLOCKS ||
+        (MCPWM0_FAIL012 & 0xf3cu)!=0x630u || (MCPWM0_EIF & TRIP_FLAGS) ||
+        !(CLU->EN & CL0_EN0_C0EN_BIT) || (CLU->OUT & CL0_OUT0_C0OUT_BIT) ||
+        (CLU->MX & CL0_MX0_C0MXA_MASK)!=CL0_MX0_C0MXA(CLU_MXA_CLU0_Timer0ch0ovfl) ||
+        (CLU->FN & 255u)!=255u ||
+        (CLU->CF & 0xffu)!=(CL0_CF0_C0OEN_BIT | CL0_CF0_C0CLKSEL(1u)) ||
+        UTIMER0->TH!=65535u || UTIMER0->CMP0!=cutoff_counts ||
+        /* SDK defaults: internal up-count, no gate, shadow or external trigger,
+           CH0 compare low. A correct divider alone cannot guarantee counting. */
+        (UTIMER0->CFG & ~TIMER0_CFG_EN_BIT)!=TIMER0_CFG_CLK_DIV(TIMER_CLK_DIV128))
+        return false;
+    if (!cutoff_used) return !(UTIMER0->CFG & TIMER0_CFG_EN_BIT) && !UTIMER0->CNT;
+    return (UTIMER0->CFG & TIMER0_CFG_EN_BIT) && UTIMER0->CNT<cutoff_counts;
+}
+
+static bool prepare_cutoff(uint32_t ticks)
+{
+    if (cutoff_used || cutoff_prepared || ticks<128u || ticks/128u>=65535u ||
+        (MCPWM0_FAIL012 & 0xc78u)!=0x420u || MCPWM0_EIF) return false;
+    SYS_ModuleClockCmd(SYS_Module_TIMER0,ENABLE);
+    SYS_ModuleClockCmd(SYS_Module_CL0,ENABLE);
+    if ((SYS_CLK_FEN & CUTOFF_CLOCKS)!=CUTOFF_CLOCKS) return false;
+    uint32_t reset=SYS_SFT_RST_TIMER0_SFT_RST_BIT | SYS_SFT_RST_CL0_SFT_RST_BIT;
+    SYS_WR_PROTECT=0x7A83u;
+    SYS->SFT_RST |= reset;
+    __DSB();
+    SYS->SFT_RST &= ~reset;
+    SYS_WR_PROTECT=0u;
+    __DSB();
+    TIM_TimerInitTypeDef timer;
+    TIM_TimerStrutInit(&timer);
+    cutoff_counts=ticks/128u;
+    timer.Timer_ClockDiv=TIMER_CLK_DIV128;
+    timer.Timer_TH=65535u;
+    timer.Timer_CMP0=cutoff_counts;
+    timer.Timer_CH0Output=TIMER_POL_LOW;
+    TIM_TimerInit(UTIMER0,&timer);
+    TIM_TimerCmd(UTIMER0,DISABLE);
+    UTIMER0->CNT=0u;
+    CLU_InitTypeDef clu;
+    CLU_StructInit(&clu);
+    clu.EN=clu.OEN=1u;
+    clu.MXA=CLU_MXA_CLU0_Timer0ch0ovfl;
+    clu.FN=0xffu;
+    clu.OUTSEL=0u;
+    clu.CLKSEL=1u;
+    CLU_Init(CLU,CLU_MODEL_CLU0,&clu);
+    MCPWM0_PRT=PRT_UNLOCK;
+    MCPWM0_FAIL012=(MCPWM0_FAIL012 & ~(MCPWM0_FAIL012_FAIL0_SEL_MASK |
+        MCPWM0_FAIL012_FAIL0_POL_BIT)) | MCPWM0_FAIL012_FAIL0_SEL(2u) |
+        MCPWM0_FAIL012_FAIL0_EN_BIT;
+    MCPWM0_PRT=PRT_LOCK;
+    __DSB();
+    cutoff_prepared=true;
+    return LksProtection_CutoffReady();
+}
+
+static bool start_cutoff(void)
+{
+    if (cutoff_used || !LksProtection_CutoffReady()) return false;
+    cutoff_used=true;
+    TIM_TimerCmd(UTIMER0,ENABLE);
+    __DSB();
+    return LksProtection_CutoffReady();
+}
+
 /** No mux change until all six GPIO levels and the inactive MCPWM defaults agree. */
 static bool output_ready(void)
 {
     ProtectionSnapshot s;
     LksProtection_ReadLocked(&s);
     if (!s.hardware_qualified || !s.config_valid || s.blockers || s.moe || s.eif ||
-        !s.raw_valid || s.raw || board_stop_pressed() || (s.fail012 & 0xc78u)!=0x420u ||
+        !s.raw_valid || s.raw || board_stop_pressed() || (s.fail012 & 0xf7cu)!=0x630u ||
         (s.tclk & 0x47u)!=0x44u || MCPWM0_TH0!=MOTOR_PWM_HALF_PERIOD_TICKS ||
         MCPWM0_TMR0!=0u || ADC0->TRIG!=ADC_TRIG_MCPWM0_T0 ||
         MCPWM0_DTH00!=48u || MCPWM0_DTH01!=48u) return false;
@@ -179,7 +254,8 @@ static ProtectionResult take_outputs(void)
     __DSB();
     if (GPIO1->F7654==0x3333u && (GPIO1->FBA98 & 255u)==0x33u &&
         (GPIO_ReadInputData(GPIO1) & BOARD_PWM_PIN_MASK)==BOARD_PWM_LOW_SIDE_PINS &&
-        output_ready()) {
+        output_ready() && start_cutoff() && !board_stop_pressed() &&
+        !MCPWM0_EIF && !LksProtection_P0ReadRaw()) {
         MCPWM0_PRT=PRT_UNLOCK;
         MCPWM0_FAIL012 |= MCPWM0_FAIL012_MOE_BIT;
         MCPWM0_PRT=PRT_LOCK;
@@ -249,6 +325,7 @@ ProtectionResult LksProtection_SetMoe(uint32_t enable)
             (MCPWM0_TCLK & MCPWM0_TCLK_BASE_CNT0_EN_BIT)) ?
             PROTECTION_IO_ERROR : PROTECTION_OK;
 #ifndef LKS_BENCH_BUILD
+    if (cutoff_used) TIM_TimerCmd(UTIMER0,DISABLE);
     if (GPIO1->F7654 || (GPIO1->FBA98 & 255u)) board_pwm_inputs_off();
 #endif
 #ifdef M2_P1_DYNAMIC
@@ -300,8 +377,10 @@ ProtectionResult LksProtection_Init(ProtectionSnapshot *boot)
     LksProtection_Read(&current);
     if (!current.safe_config_matches) return PROTECTION_IO_ERROR;
 #ifndef LKS_BENCH_BUILD
-    if (boot->eif & FAIL1_FLAG) return PROTECTION_FAULT;
+    if (boot->eif & TRIP_FLAGS) return PROTECTION_FAULT;
     if (!LksProtection_P0Init() || !LksProtection_P1ProbeArm()) return PROTECTION_FAULT;
+    const BoardTrial *profile=board_trial();
+    if (profile && (profile->cutoff_armed!=LksProtection_CutoffReady || !prepare_cutoff(profile->max_ticks))) return PROTECTION_FAULT;
     return PROTECTION_OK;
 #endif
 #ifdef M2_P1_DYNAMIC

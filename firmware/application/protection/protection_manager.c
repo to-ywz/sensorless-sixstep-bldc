@@ -11,7 +11,7 @@
 #endif
 static ProtectionState state=BOOT_SAFE;
 static ProtectionFaultInfo fault;
-#define FAIL1_FLAG (1u << 5)
+#define TRIP_FLAGS ((1u << 5) | (1u << 4))
 /* 先尝试关输出，再锁存；关断失败优先作为返回原因。
  * 首次现场只存一次，后续轮询不得覆盖first_fault。调用方持有临界区。 */
 static ProtectionResult latch(ProtectionResult reason, const ProtectionSnapshot *s)
@@ -28,7 +28,7 @@ static ProtectionResult latch(ProtectionResult reason, const ProtectionSnapshot 
  * 函数可能关断并改变状态，不是无副作用的查询接口。 */
 static ProtectionResult inspect_snapshot(const ProtectionSnapshot *s)
 {
-    if ((s->raw_valid && s->raw) || (s->mcpwm_readable && (s->eif & FAIL1_FLAG))) return latch(PROTECTION_FAULT,s); // 故障读取
+    if ((s->raw_valid && s->raw) || (s->mcpwm_readable && (s->eif & TRIP_FLAGS))) return latch(PROTECTION_FAULT,s); // 故障读取
     if (!s->mcpwm_readable || !s->raw_valid || !s->config_valid || s->blockers) return latch(PROTECTION_BLOCKED,s); // 阻塞读取
     if ((state == RUNNING && !s->moe) || (state != RUNNING && s->moe))
         return latch(PROTECTION_IO_ERROR,s);    // MOE异常
@@ -50,7 +50,7 @@ ProtectionResult Protection_Init(void)
     state=CONFIGURING;
     r=LksProtection_Init(&fault.boot);
     LksProtection_Read(&s);
-    if (fault.boot.mcpwm_readable && (fault.boot.eif & FAIL1_FLAG)) r=PROTECTION_FAULT;
+    if (fault.boot.mcpwm_readable && (fault.boot.eif & TRIP_FLAGS)) r=PROTECTION_FAULT;
     if (r != PROTECTION_OK) r=latch(r,&s);
     else { r=inspect(&s); if (r == PROTECTION_OK) state=DISARMED; }
     LksProtection_ExitCritical(key);

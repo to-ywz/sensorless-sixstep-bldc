@@ -62,7 +62,7 @@ def check(root):
     assert 'EnterCritical' not in read and 'ExitCritical' not in read
     assert re.findall(r's->hardware_qualified\s*=\s*([^;]+);', read) == ['0u', 's->config_valid && s->raw_valid && board_trial_live(board_trial())']
     board=without_comments((root/'firmware/board/lks_evb_mvpowpre/board_init.c').read_text(encoding='utf8'))
-    assert function(board,'board_trial').strip()=='return 0;'
+    assert re.search(r'#else\s+return 0;\s+#endif', function(board,'board_trial'))
     assert 's->raw_valid=s->raw<=1u;' in read
     assert 'if (s->config_valid && s->raw_valid) s->blockers=0u;' in read
     enable = function(source, 'LksProtection_SetMoe')
@@ -121,6 +121,7 @@ def check(root):
                  if f.findtext('FileOption/CommonProperty/IncludeInBuild') != '0']
         if name == 'Motor Control':
             assert any(f.endswith('\\lks_protection.c') for f in files)
+            assert any(f.endswith('\\lks32mc07x_clu.c') for f in files)
         assert any('motor_runtime.c' in f for f in files) == (name == 'Motor Control')
         for component in ('motor_main.c', 'lks_motor_pwm.c'):
             assert any(component in f for f in files) == (name == 'Motor Control')
@@ -145,8 +146,8 @@ def check(root):
         assert re.search(forbidden_write, example), example
     assert not re.search(forbidden_write, stage)
     print('PASS: blocked platform SOURCE guard (not hardware): '
-          'no board record, FAIL1 armed separately, '
-          'RUN/MOE/CLEAR blocked; P0-P4 not executed', flush=True)
+          'no power profile, FAIL1 armed separately, '
+          'power RUN/MOE/CLEAR blocked; P0-P4 not executed', flush=True)
 
 
 if __name__ == '__main__':

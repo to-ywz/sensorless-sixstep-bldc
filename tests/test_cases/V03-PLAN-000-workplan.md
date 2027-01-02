@@ -1,5 +1,7 @@
 # V0.3.0 静止启动与开环加速
 
+现行增量见[正式运行收敛](../reports/V03-Run/review.md)。优先完成正式开环首转。隔离版复用运行链，由操作者管理物理条件。TIMER0/CLU0→FAIL0 独立限时和 CMP1→FAIL1 快速关断并用待实测。正式功率版仍禁能，以下既有阶段记录按原范围继承。
+
 优先阅读 [当前状态](../../docs/project/CURRENT.md) 和 [最新交接](../../docs/project/HANDOFF.md)。本文件保留里程碑及历史方案，旧待办按 [现行索引](../../docs/project/BACKLOG.md) 判断是否启动。
 
 ## 首转路线与证据继承

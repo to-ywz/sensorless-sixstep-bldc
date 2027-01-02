@@ -9,7 +9,7 @@
 
 #define PRT_UNLOCK 0xDEADu
 #define PRT_LOCK 0xCAFEu
-#define FAIL1_FLAG MCPWM0_EIF_FAIL1_IF_BIT
+#define TRIP_FLAGS (MCPWM0_EIF_FAIL1_IF_BIT | MCPWM0_EIF_FAIL0_IF_BIT)
 
 bool lks_motor_pwm_boundary_irq(bool enable)
 {
@@ -39,7 +39,7 @@ MotorStageResult lks_motor_pwm_stage(uint8_t next, uint16_t duty)
     io[phases.pwm_phase]=IO_HIGH_SIDE_PWM;
     io[phases.sink_phase]=IO_LOW_SIDE_ON;
     key=LksProtection_EnterCritical();
-    if (board_stop_pressed() || (MCPWM0_EIF & FAIL1_FLAG) ||
+    if (board_stop_pressed() || (MCPWM0_EIF & TRIP_FLAGS) ||
         LksProtection_P0ReadRaw()!=0u || !(MCPWM0_TCLK & MCPWM0_TCLK_BASE_CNT0_EN_BIT)) {
         LksProtection_ExitCritical(key);
         return MOTOR_STAGE_BLOCKED;
@@ -63,7 +63,7 @@ MotorStageResult lks_motor_pwm_stage(uint8_t next, uint16_t duty)
 /** This path never writes MOE, clears FAIL or restarts the carrier. */
 static bool live_permit(void)
 {
-    return !board_stop_pressed() && !(MCPWM0_EIF & FAIL1_FLAG) &&
+    return !board_stop_pressed() && !(MCPWM0_EIF & TRIP_FLAGS) &&
         !LksProtection_P0ReadRaw() && (MCPWM0_FAIL012 & MCPWM0_FAIL012_MOE_BIT) &&
         (MCPWM0_TCLK & MCPWM0_TCLK_BASE_CNT0_EN_BIT);
 }

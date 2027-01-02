@@ -18,6 +18,7 @@ fixture = r"""
 #define PRT_UNLOCK 0xDEADu
 #define PRT_LOCK 0xCAFEu
 #define FAIL1_FLAG (1u<<5)
+#define TRIP_FLAGS (3u<<4)
 uint32_t MCPWM0_PRT,MCPWM0_TCLK,MCPWM0_IO01,MCPWM0_IO23,MCPWM0_FAIL012,MCPWM0_EIF;
 static unsigned stopped, fault, writes, shared, keep, outgoing, incoming;
 static bool board_stop_pressed(void) { return stopped!=0; }

@@ -10,7 +10,7 @@ if($IrqTx -and !$NoTrace){throw 'IRQ fallback requires -NoTrace'}
 $variant=if($Pwm10k){'PWM10K'}else{'PWM16K'}
 $variant+=if($IrqTx){'IRQ'}elseif($NoTrace){'DMA'}else{'Trace'}
 $macro=if($IrqTx){'RT01_TX_IRQ'}elseif($NoTrace){''}else{'MOTOR_TIMING_TRACE'}
-$variant='V03A'+$variant
+$variant='V03Run'+$variant
 if($LogicOnly){
     if($Pwm10k -or !$NoTrace -or $IrqTx -or $OcSource -ne 'External'){throw 'Logic target requires 16 kHz DMA external OC'}
     $variant+='Logic'

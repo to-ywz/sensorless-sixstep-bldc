@@ -43,12 +43,13 @@ static bool ok(void){return true;}
 #else
 #define LOGIC false
 #endif
-static BoardTrial b={.evidence_id=1,.max_ticks=48000,.max_permille=100,
+static BoardTrial b={.max_ticks=48000,.max_permille=100,
     .logic_only=LOGIC,.interlock_ok=ok,.cutoff_armed=ok};
 const BoardTrial *board_trial(void){return &b;}
 void LksProtection_ReadLocked(ProtectionSnapshot *s){
  *s=(ProtectionSnapshot){.hardware_qualified=board_trial_live(&b),.config_valid=1,
- .raw_valid=1,.fail012=0x420,.tclk=0x44,.eif=MCPWM0_EIF};}
+ .raw_valid=1,.fail012=0x630,.tclk=0x44,.eif=MCPWM0_EIF};}
+static bool start_cutoff(void){return scenario!=8;}
 static bool board_stop_pressed(void){return scenario==2 && count==6;}
 uint32_t LksProtection_P0ReadRaw(void){return 0;}
 static unsigned GPIO_ReadInputData(Pads *p){(void)p;return 0x2a0;}
@@ -64,7 +65,7 @@ int main(void){
     b.measured=(CurrentCalibration){1,{{0,1000},{0,1000},{0,1000}}};
     b.max_ma=200;
  }
- for(scenario=0;scenario<8;scenario++){
+ for(scenario=0;scenario<9;scenario++){
     adc.TRIG=scenario==6?0u:ADC_TRIG_MCPWM0_T0;
     MCPWM0_TMR0=scenario==7?1u:0u;
     b.logic_only=scenario==1?!LOGIC:LOGIC;
@@ -77,7 +78,7 @@ int main(void){
     else assert(!pads.F7654 && !pads.FBA98 && !(MCPWM0_FAIL012&64));
     if(scenario==3)assert(MCPWM0_EIF==32);
  }
- puts("PASS mux: approved mock, wrong scope, STOP, FAIL rollback, dead time, threshold mismatch, trigger and center");
+ puts("PASS mux: approved mock, wrong scope, STOP, FAIL rollback, dead time, threshold mismatch, trigger, center, cutoff start failure");
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

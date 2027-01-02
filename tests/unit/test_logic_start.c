@@ -17,15 +17,16 @@ int main(int argc,char **argv)
 {
     assert(argc==2);
     const char *scenario=argv[1];
-    fixture=(BoardTrial){.logic_only=true,.evidence_id=1,.max_ticks=9600000u,
-        .max_permille=250u,.interlock_ok=mock_ok,.cutoff_armed=cutoff};
+    bool ramp_case=!strcmp(scenario,"ramp");
+    fixture=(BoardTrial){.logic_only=true,.max_ticks=7200000u,
+        .max_permille=200u,.cutoff_armed=cutoff};
     Fake_Qualified();
     motor_runtime_init(NULL);
     assert(state==MOTOR_STOP && !fake.current.moe && !calibration.version);
-    send_line("LIMITS 1 250 1 200\n",false);
-    send_line("LIMITS 1 250 0 200\n",true);
-    send_line("ALIGNCFG 3 130 5\n",true);
-    send_line("RAMP 10 16 55 155 245 10\n",true);
+    send_line("LIMITS 1 200 1 140\n",false);
+    send_line("LIMITS 1 200 0 140\n",true);
+    send_line(ramp_case ? "ALIGNCFG 3 105 10\n" : "ALIGNCFG 3 130 5\n",true);
+    send_line(ramp_case ? "RAMP 8 10 50 110 120 10\n" : "RAMP 10 16 55 155 190 10\n",true);
     send_line("IDLE\n",true);
     send_line("PWM 3 100\n",true);
     stage_boundary();
@@ -37,9 +38,9 @@ int main(int argc,char **argv)
     no_record=true;
     send_line("AUTOSTART\n",false);
     no_record=false;
-    mock_gate=false;
+    fake.current.hardware_qualified=0;
     send_line("AUTOSTART\n",false);
-    mock_gate=true;
+    fake.current.hardware_qualified=1;
     timer_ok=false;
     send_line("AUTOSTART\n",false);
     timer_ok=true;
@@ -55,18 +56,18 @@ int main(int argc,char **argv)
         if(i==1800){
             if(!strcmp(scenario,"stop")) send_line("STOP\n",true);
             if(!strcmp(scenario,"fail")) fake.current.eif=FAKE_FAIL1;
-            if(!strcmp(scenario,"loss")) mock_gate=false;
+            if(!strcmp(scenario,"loss")) fake.current.eif=MCPWM0_EIF_FAIL0_IF_BIT;
             if(!strcmp(scenario,"cutoff")) timer_ok=false;
             if(!strcmp(scenario,"saturated")) invalid_sample=true;
             if(!strcmp(scenario,"late")) finish_race=1u;
             if(!strcmp(scenario,"missing")) { pwm_boundary(); pwm_boundary(); }
         }
         if(active()) auto_cycle();
-        if(state==MOTOR_OPEN_LOOP_READY && applied_duty==245u) reached=true;
+        if(state==MOTOR_OPEN_LOOP_READY && applied_duty==(ramp_case ? 120u : 190u)) reached=true;
         assert(!calibration.version && !frame.valid_mask);
     }
     assert(!active() && !fake.current.moe && makes>=6u);
-    if(!strcmp(scenario,"hold")) assert(reached && stop_reason==STOP_STARTUP);
+    if(ramp_case || !strcmp(scenario,"hold")) assert(reached && stop_reason==STOP_STARTUP);
     else if(!strcmp(scenario,"stop")) assert(state==MOTOR_STOP);
     else if(!strcmp(scenario,"fail") || !strcmp(scenario,"loss") || !strcmp(scenario,"cutoff"))
         assert(state==MOTOR_FAULT && Protection_GetState()==FAULT_LATCHED);

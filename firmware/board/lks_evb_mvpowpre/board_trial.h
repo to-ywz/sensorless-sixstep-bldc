@@ -6,12 +6,11 @@
 #include "../../motor/current/current_sample.h"
 typedef struct {
     CurrentCalibration measured;
-    uint32_t evidence_id, max_ticks, max_ma;
+    uint32_t max_ticks, max_ma;
     uint16_t max_permille;
     bool logic_only;
-    /* LogicOnly: interlock must prove bus absent AND driver and motor isolated.
-     * Power: approved fast trip coverage. Both require independent timeout.
-     * Bounded live predicates. No waiting, allocation or output writes. */
+    /* Real fast-trip coverage for power only. Physical isolation is an
+     * operator prerequisite, not a fictitious MCU input. */
     bool (*interlock_ok)(void);
     bool (*cutoff_armed)(void);
 } BoardTrial;
@@ -21,11 +20,12 @@ static inline bool board_trial_live(const BoardTrial *b)
 #ifdef V03_LOGIC_ONLY
     if (!b || !b->logic_only) return false;
 #else
-    if (!b || b->logic_only || !b->measured.version || !b->max_ma) return false;
+    if (!b || b->logic_only || !b->measured.version || !b->max_ma ||
+        !b->interlock_ok || !b->interlock_ok()) return false;
 #endif
-    return b->evidence_id &&
+    return
         b->max_ticks && b->max_ticks<0x80000000u &&
         b->max_permille>=100u && b->max_permille<=500u &&
-        b->interlock_ok && b->cutoff_armed && b->interlock_ok() && b->cutoff_armed();
+        b->cutoff_armed && b->cutoff_armed();
 }
 #endif
